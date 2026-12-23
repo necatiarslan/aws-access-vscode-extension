@@ -50,6 +50,10 @@ For more detail on aws credentials
 https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-files.html
 
 ## TODO:
+- Support SSO expiration: profiles that use `aws sso login` have no `token_expiration`, so they get no countdown or auto login
+    - Read the expiration (`expiresAt`) from the login token the AWS CLI caches in `~/.aws/sso/cache`
+    - Some of these tokens can be renewed without a new login, so an expired one should not always run the login command
+    - Needs testing with a real SSO profile
 - Set up aws credentials
 - fix when no credentials are found
 
