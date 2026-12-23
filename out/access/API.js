@@ -44,6 +44,7 @@ exports.TestAwsConnection = TestAwsConnection;
 exports.GetCallerIdentity = GetCallerIdentity;
 exports.SetCredentials = SetCredentials;
 exports.UpdateCredential = UpdateCredential;
+const fs_1 = require("fs");
 const os_1 = require("os");
 const path_1 = require("path");
 const path_2 = require("path");
@@ -65,10 +66,10 @@ async function StopConnection() {
     //CurrentS3Client = undefined;
     ui.logToOutput("Connection Stopped");
 }
-async function GetIniCredentials() {
+async function GetIniCredentials(profile) {
     let credentials;
     try {
-        const providerIni = (0, credential_providers_1.fromIni)({ ignoreCache: true });
+        const providerIni = (0, credential_providers_1.fromIni)({ profile, ignoreCache: true });
         credentials = await providerIni();
     }
     catch (error) {
@@ -131,10 +132,15 @@ async function TestAwsConnection() {
         ui.showErrorMessage('No AWS credentials available', new Error('No AWS credentials available'));
         return;
     }
-    ui.showInfoMessage('You have valid AWS credentials configured.');
-    const caller = await GetCallerIdentity();
-    ui.showInfoMessage(`AWS Connection Test Successful. Account: ${caller.Account}, UserId: ${caller.UserId}`);
-    ui.logToOutput(`AWS Connection Test Successful. Account: ${caller.Account}, UserId: ${caller.UserId}, Arn: ${caller.Arn}`);
+    try {
+        const caller = await GetCallerIdentity();
+        ui.showInfoMessage(`AWS Connection Test Successful. Account: ${caller.Account}, UserId: ${caller.UserId}`);
+        ui.logToOutput(`AWS Connection Test Successful. Account: ${caller.Account}, UserId: ${caller.UserId}, Arn: ${caller.Arn}`);
+    }
+    catch (error) {
+        ui.showErrorMessage('AWS Connection Test Failed', error);
+        ui.logToOutput('TestAwsConnection Error !!!', error);
+    }
 }
 async function GetCallerIdentity() {
     const sts = await GetSTSClient('us-east-1');
@@ -142,47 +148,81 @@ async function GetCallerIdentity() {
     const result = await sts.send(command);
     return result;
 }
-async function SetCredentials(profileName, accessKeyId, secretAccessKey, sessionToken, securityToken, tokenExpiraion) {
-    const fs = require('fs');
+async function SetCredentials(profileName, accessKeyId, secretAccessKey, sessionToken, securityToken, tokenExpiration) {
     const credentialsFilePath = (0, exports.GetCredentialsFilepath)();
-    var fileContent = fs.readFileSync(credentialsFilePath, 'utf8');
-    if (accessKeyId) {
-        fileContent = UpdateCredential(fileContent, profileName, "aws_access_key_id", accessKeyId);
+    const originalContent = (0, fs_1.readFileSync)(credentialsFilePath, 'utf8');
+    let fileContent = originalContent;
+    fileContent = UpdateCredential(fileContent, profileName, "aws_access_key_id", accessKeyId);
+    fileContent = UpdateCredential(fileContent, profileName, "aws_secret_access_key", secretAccessKey);
+    fileContent = UpdateCredential(fileContent, profileName, "aws_session_token", sessionToken);
+    fileContent = UpdateCredential(fileContent, profileName, "aws_security_token", securityToken);
+    fileContent = UpdateCredential(fileContent, profileName, "token_expiration", tokenExpiration);
+    if (fileContent === originalContent) {
+        return;
     }
-    if (secretAccessKey) {
-        fileContent = UpdateCredential(fileContent, profileName, "aws_secret_access_key", secretAccessKey);
-    }
-    if (sessionToken) {
-        fileContent = UpdateCredential(fileContent, profileName, "aws_session_token", sessionToken);
-    }
-    if (securityToken) {
-        fileContent = UpdateCredential(fileContent, profileName, "aws_security_token", securityToken);
-    }
-    if (tokenExpiraion) {
-        fileContent = UpdateCredential(fileContent, profileName, "token_expiration", tokenExpiraion);
-    }
-    fs.writeFileSync(credentialsFilePath, fileContent, 'utf8');
+    BackupCredentialsFileOnce(credentialsFilePath);
+    (0, fs_1.writeFileSync)(credentialsFilePath, fileContent, 'utf8');
 }
+/**
+ * Keeps a copy of the credentials file as it was before this extension first changed it.
+ * An existing backup is never overwritten, so the original keys stay recoverable.
+ */
+function BackupCredentialsFileOnce(credentialsFilePath) {
+    const backupPath = credentialsFilePath + ".aws-access-backup";
+    if ((0, fs_1.existsSync)(backupPath)) {
+        return;
+    }
+    (0, fs_1.copyFileSync)(credentialsFilePath, backupPath, fs_1.constants.COPYFILE_EXCL);
+    (0, fs_1.chmodSync)(backupPath, 0o600);
+    ui.logToOutput("Credentials file backed up to " + backupPath);
+}
+/**
+ * Sets a key in a profile section, adding the key (and the section) if missing.
+ * An undefined value removes the key, so no stale value is left behind.
+ */
 function UpdateCredential(credentialText, profileName, credentialName, newCredentialValue) {
-    const lines = credentialText.split('\n');
-    var profileFound = false;
-    var lineFound = false;
-    // Loop through each line
-    for (let i = 0; i < lines.length; i++) {
-        var line = lines[i];
-        if (profileFound && line.startsWith("[")) {
-            //another profile
-            break;
+    const eol = credentialText.includes('\r\n') ? '\r\n' : '\n';
+    const result = [];
+    let inProfile = false;
+    let headerIndex = -1;
+    let keyWritten = false;
+    for (const line of credentialText.split(/\r?\n/)) {
+        // same comment handling as parseIni
+        const content = line.split(/(^|\s)[;#]/)[0].trim();
+        if (content.startsWith("[") && content.endsWith("]")) {
+            inProfile = content === "[" + profileName + "]";
+            if (inProfile && headerIndex === -1) {
+                headerIndex = result.length;
+            }
         }
-        if (line === "[" + profileName + "]") {
-            profileFound = true;
+        else if (inProfile && content.includes("=") && content.split("=")[0].trim() === credentialName) {
+            if (newCredentialValue !== undefined) {
+                result.push(credentialName + " = " + newCredentialValue);
+                keyWritten = true;
+            }
+            continue;
         }
-        if (profileFound && line.startsWith(credentialName)) {
-            var credential = line.split("=")[1].trim();
-            lines[i] = credentialName + " = " + newCredentialValue;
-            lineFound = true;
+        result.push(line);
+    }
+    if (newCredentialValue !== undefined && !keyWritten) {
+        const newLine = credentialName + " = " + newCredentialValue;
+        if (headerIndex === -1) {
+            if (result[result.length - 1] === "") {
+                result.pop();
+            }
+            result.push("[" + profileName + "]", newLine, "");
+        }
+        else {
+            // insert after the last non-blank line of the section
+            let insertAt = headerIndex + 1;
+            for (let i = headerIndex + 1; i < result.length && !result[i].trim().startsWith("["); i++) {
+                if (result[i].trim() !== "") {
+                    insertAt = i + 1;
+                }
+            }
+            result.splice(insertAt, 0, newLine);
         }
     }
-    return lines.join('\n');
+    return result.join(eol);
 }
 //# sourceMappingURL=API.js.map

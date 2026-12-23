@@ -475,6 +475,9 @@ export class ProfileWebview {
 
         let currentState = undefined;
         let pendingProfile = undefined;
+        let lastStateKey = undefined;
+        let loginInputProfile = undefined;
+        let loginInputDirty = false;
 
         function post(command, payload = {}) {
             vscode.postMessage({ command, ...payload });
@@ -606,7 +609,12 @@ export class ProfileWebview {
             renderStatus(state, selectedProfile);
             renderDetails(state, selectedProfile);
             autoLoginCheckbox.checked = state.autoLoginEnabled;
-            loginCommandInput.value = (state.loginCommandByProfile && state.loginCommandByProfile[selectedProfile]) || '';
+            // keep unsaved typing unless another profile is selected
+            if (!loginInputDirty || loginInputProfile !== selectedProfile) {
+                loginCommandInput.value = (state.loginCommandByProfile && state.loginCommandByProfile[selectedProfile]) || '';
+                loginInputProfile = selectedProfile;
+                loginInputDirty = false;
+            }
             credentialsPath.textContent = state.credentialsFilePath;
             credentialsPath.title = state.credentialsFilePath;
             configPath.textContent = state.configFilePath;
@@ -661,15 +669,30 @@ export class ProfileWebview {
             post('setAutoLoginEnabled', { value: autoLoginCheckbox.checked });
         });
 
+        loginCommandInput.addEventListener('input', () => {
+            loginInputDirty = true;
+        });
+
         saveLoginBtn.addEventListener('click', () => {
             const selectedProfile = currentState ? getSelectedProfile(currentState) : undefined;
             post('setLoginCommand', { value: loginCommandInput.value || '', profile: selectedProfile });
+            loginInputDirty = false;
         });
 
         window.addEventListener('message', (event) => {
             const message = event.data;
             if (message.type === 'state') {
-                render(message.data);
+                // State arrives every second. Rebuild the page only when it really changed,
+                // otherwise just update the countdown.
+                const stateKey = JSON.stringify({ ...message.data, expireTime: undefined });
+                if (stateKey !== lastStateKey) {
+                    lastStateKey = stateKey;
+                    render(message.data);
+                } else {
+                    currentState = message.data;
+                    renderStatus(currentState, getSelectedProfile(currentState));
+                    updateSetActiveButtonState();
+                }
             }
         });
 
