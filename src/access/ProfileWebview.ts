@@ -2,6 +2,7 @@
 import * as vscode from 'vscode';
 import * as api from './API';
 import { StatusBarItem } from './StatusBarItem';
+import { IsSecretKey, MaskProfileData } from './Secrets';
 
 type WebviewMessage =
     | { command: 'ready' }
@@ -12,6 +13,8 @@ type WebviewMessage =
     | { command: 'runLoginCommand' }
     | { command: 'setAutoLoginEnabled'; value: boolean }
     | { command: 'setActiveProfile'; profile: string }
+    | { command: 'selectProfile'; profile: string }
+    | { command: 'revealSecret'; profile: string; key: string }
     | { command: 'setLoginCommand'; value: string; profile?: string };
 
 type ProfileWebviewState = {
@@ -27,8 +30,10 @@ type ProfileWebviewState = {
     copyToDefaultEnabled: boolean;
     loginCommand: string;
     loginCommandByProfile: Record<string, string>;
+    /** Profile shown in the details, its secrets are masked */
+    detailsProfile: string;
     profileData: Record<string, string>;
-    profileDataByProfile: Record<string, Record<string, string>>;
+    secretKeys: string[];
     credentialsFilePath: string;
     configFilePath: string;
 };
@@ -39,6 +44,7 @@ export class ProfileWebview {
 
     private panel: vscode.WebviewPanel | undefined;
     private syncTimer: NodeJS.Timeout | undefined;
+    private selectedProfile: string | undefined;
 
     public static Create(context: vscode.ExtensionContext): ProfileWebview {
         if (!ProfileWebview.Current) {
@@ -92,6 +98,7 @@ export class ProfileWebview {
             () => {
                 this.StopSyncTimer();
                 this.panel = undefined;
+                this.selectedProfile = undefined;
             },
             undefined,
             this.context.subscriptions,
@@ -99,6 +106,12 @@ export class ProfileWebview {
 
         this.StartSyncTimer();
         this.PostState();
+    }
+
+    public Dispose() {
+        this.StopSyncTimer();
+        this.panel?.dispose();
+        ProfileWebview.Current = undefined;
     }
 
     public PostState() {
@@ -156,6 +169,17 @@ export class ProfileWebview {
                 current.SaveState();
                 this.PostState();
                 break;
+            case 'selectProfile':
+                this.selectedProfile = message.profile;
+                this.PostState();
+                break;
+            case 'revealSecret': {
+                const value = current.IniData?.[message.profile]?.[message.key];
+                if (value !== undefined && IsSecretKey(message.key)) {
+                    this.panel?.webview.postMessage({ type: 'secret', profile: message.profile, key: message.key, value });
+                }
+                break;
+            }
             case 'setLoginCommand': {
                 const targetProfile = message.profile || current.ActiveProfile;
                 const value = message.value.trim();
@@ -214,39 +238,25 @@ export class ProfileWebview {
                 copyToDefaultEnabled: false,
                 loginCommand: '',
                 loginCommandByProfile: {},
+                detailsProfile: 'default',
                 profileData: {},
-                profileDataByProfile: {},
+                secretKeys: [],
                 credentialsFilePath: api.GetCredentialsFilepath(),
                 configFilePath: api.GetConfigFilepath(),
             };
         }
 
-        const activeData = current.IniData?.[current.ActiveProfile] || {};
-        const profileData: Record<string, string> = {};
-        Object.keys(activeData)
-            .sort()
-            .forEach((key) => {
-                const value = activeData[key];
-                profileData[key] = value === undefined ? '' : String(value);
-            });
-
-        const profileDataByProfile: Record<string, Record<string, string>> = {};
-        current.Profiles.forEach((profile) => {
-            const data = current.IniData?.[profile] || {};
-            const normalized: Record<string, string> = {};
-            Object.keys(data)
-                .sort()
-                .forEach((key) => {
-                    const value = data[key];
-                    normalized[key] = value === undefined ? '' : String(value);
-                });
-            profileDataByProfile[profile] = normalized;
-        });
+        if (this.selectedProfile === current.ActiveProfile || !current.Profiles.includes(this.selectedProfile || '')) {
+            this.selectedProfile = undefined;
+        }
+        const detailsProfile = this.selectedProfile || current.ActiveProfile;
 
         const loginCommandByProfile: Record<string, string> = {};
         current.Profiles.forEach((profile) => {
             loginCommandByProfile[profile] = current.GetAwsLoginCommand(profile) || '';
         });
+
+        const profileData = MaskProfileData(current.IniData?.[detailsProfile]);
 
         return {
             profiles: current.Profiles,
@@ -261,8 +271,9 @@ export class ProfileWebview {
             copyToDefaultEnabled: current.IsCopyCredentialsToDefaultProfile,
             loginCommand: current.AwsLoginShellCommand || '',
             loginCommandByProfile,
+            detailsProfile,
             profileData,
-            profileDataByProfile,
+            secretKeys: Object.keys(profileData).filter(IsSecretKey),
             credentialsFilePath: api.GetCredentialsFilepath(),
             configFilePath: api.GetConfigFilepath(),
         };
@@ -368,13 +379,13 @@ export class ProfileWebview {
             word-break: break-all;
         }
 
-        .meta a {
+        .meta a, td a {
             color: var(--vscode-textLink-foreground);
             text-decoration: underline;
             cursor: pointer;
         }
 
-        .meta a:hover {
+        .meta a:hover, td a:hover {
             color: var(--vscode-textLink-activeForeground);
         }
 
@@ -382,6 +393,10 @@ export class ProfileWebview {
             width: 100%;
             border-collapse: collapse;
             font-size: 12px;
+        }
+
+        td {
+            word-break: break-all;
         }
 
         th, td {
@@ -478,6 +493,7 @@ export class ProfileWebview {
         let lastStateKey = undefined;
         let loginInputProfile = undefined;
         let loginInputDirty = false;
+        let secretCells = {};
 
         function post(command, payload = {}) {
             vscode.postMessage({ command, ...payload });
@@ -533,7 +549,7 @@ export class ProfileWebview {
         }
 
         function renderStatus(state, selectedProfile) {
-            const selectedData = (state.profileDataByProfile && state.profileDataByProfile[selectedProfile]) || {};
+            const selectedData = state.detailsProfile === selectedProfile ? state.profileData : {};
             const tokenExpiration = selectedData.token_expiration;
 
             if (!state.hasCredentials) {
@@ -578,8 +594,35 @@ export class ProfileWebview {
             statusText.textContent = 'Token expires in ' + expireTime + ' (' + tokenExpiration + ').';
         }
 
+        function addSecret(cell, profile, key, maskedValue) {
+            const text = document.createElement('span');
+            const link = document.createElement('a');
+            text.textContent = maskedValue + ' ';
+            link.href = '#';
+            link.textContent = 'Reveal';
+            link.addEventListener('click', (event) => {
+                event.preventDefault();
+                if (link.textContent === 'Hide') {
+                    text.textContent = maskedValue + ' ';
+                    link.textContent = 'Reveal';
+                } else {
+                    post('revealSecret', { profile, key });
+                }
+            });
+            cell.append(text, link);
+            secretCells[key] = { profile, text, link };
+        }
+
+        function showSecret(message) {
+            const cell = secretCells[message.key];
+            if (cell && cell.profile === message.profile) {
+                cell.text.textContent = message.value + ' ';
+                cell.link.textContent = 'Hide';
+            }
+        }
+
         function renderDetails(state, selectedProfile) {
-            const selectedData = (state.profileDataByProfile && state.profileDataByProfile[selectedProfile]) || {};
+            const selectedData = state.detailsProfile === selectedProfile ? state.profileData : {};
             const entries = Object.entries(selectedData);
             if (entries.length === 0) {
                 profileDetailsBody.innerHTML = '<tr><td class="empty" colspan="2">No profile data available.</td></tr>';
@@ -587,12 +630,17 @@ export class ProfileWebview {
             }
 
             profileDetailsBody.innerHTML = '';
+            secretCells = {};
             for (const [key, value] of entries) {
                 const row = document.createElement('tr');
                 const keyCell = document.createElement('th');
                 const valueCell = document.createElement('td');
                 keyCell.textContent = key;
-                valueCell.textContent = value;
+                if (state.secretKeys.includes(key)) {
+                    addSecret(valueCell, selectedProfile, key, value);
+                } else {
+                    valueCell.textContent = value;
+                }
                 row.appendChild(keyCell);
                 row.appendChild(valueCell);
                 profileDetailsBody.appendChild(row);
@@ -623,6 +671,7 @@ export class ProfileWebview {
 
         profileSelect.addEventListener('change', () => {
             pendingProfile = profileSelect.value;
+            post('selectProfile', { profile: pendingProfile });
             updateSetActiveButtonState();
             if (currentState) {
                 render(currentState);
@@ -681,7 +730,9 @@ export class ProfileWebview {
 
         window.addEventListener('message', (event) => {
             const message = event.data;
-            if (message.type === 'state') {
+            if (message.type === 'secret') {
+                showSecret(message);
+            } else if (message.type === 'state') {
                 // State arrives every second. Rebuild the page only when it really changed,
                 // otherwise just update the countdown.
                 const stateKey = JSON.stringify({ ...message.data, expireTime: undefined });

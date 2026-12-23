@@ -35,6 +35,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.showOutputMessage = showOutputMessage;
 exports.logToOutput = logToOutput;
+exports.dispose = dispose;
 exports.showInfoMessage = showInfoMessage;
 exports.showWarningMessage = showWarningMessage;
 exports.showErrorMessage = showErrorMessage;
@@ -88,6 +89,10 @@ function logToOutput(message, error) {
             logsOutputChannel.appendLine(error.stack);
         }
     }
+}
+function dispose() {
+    outputChannel?.dispose();
+    logsOutputChannel?.dispose();
 }
 function showInfoMessage(message) {
     vscode.window.showInformationMessage(message);

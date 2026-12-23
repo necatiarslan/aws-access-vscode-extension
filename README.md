@@ -10,7 +10,8 @@ Here are some features
 - Test your credentials to ensure they are valid and up-to-date
 - Set your custom renewal bash script to automate the renewal process
 - Open your local credentials and config files with a single click
-- View a list of your profiles and access key and secret for each one
+- View a list of your profiles and their details, with secrets masked until you reveal them
+- Share the active profile with other extensions through the AWS_PROFILE environment variable
 - Copy New Credentials to default profile
 - Do not renew credentials if this Vscode has not renewed them
 
@@ -49,7 +50,6 @@ For more detail on aws credentials
 https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-files.html
 
 ## TODO:
-- Share Active Profile with other extensions
 - Set up aws credentials
 - fix when no credentials are found
 

@@ -33,25 +33,25 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.GetConfigFilepath = exports.GetCredentialsFilepath = exports.GetHomeDir = exports.ENV_CREDENTIALS_PATH = void 0;
+exports.GetConfigFilepath = exports.GetCredentialsFilepath = void 0;
 exports.StartConnection = StartConnection;
 exports.StopConnection = StopConnection;
 exports.GetIniCredentials = GetIniCredentials;
 exports.GetCredentials = GetCredentials;
 exports.GetIniProfileData = GetIniProfileData;
+exports.GetProfileRegion = GetProfileRegion;
 exports.GetSTSClient = GetSTSClient;
 exports.TestAwsConnection = TestAwsConnection;
 exports.GetCallerIdentity = GetCallerIdentity;
 exports.SetCredentials = SetCredentials;
 exports.UpdateCredential = UpdateCredential;
 const fs_1 = require("fs");
-const os_1 = require("os");
-const path_1 = require("path");
-const path_2 = require("path");
+const getConfigFilepath_1 = require("../aws-sdk/getConfigFilepath");
+const getCredentialsFilepath_1 = require("../aws-sdk/getCredentialsFilepath");
+const loadSharedConfigFiles_1 = require("../aws-sdk/loadSharedConfigFiles");
 const parseKnownFiles_1 = require("../aws-sdk/parseKnownFiles");
 const ui = __importStar(require("./UI"));
 const credential_providers_1 = require("@aws-sdk/credential-providers");
-const StatusBarItem = __importStar(require("./StatusBarItem"));
 const client_sts_1 = require("@aws-sdk/client-sts");
 let CurrentCredentials = undefined;
 async function StartConnection() {
@@ -69,6 +69,10 @@ async function StopConnection() {
 async function GetIniCredentials(profile) {
     let credentials;
     try {
+        const spacedProfileCredentials = await GetSpacedProfileCredentials(profile);
+        if (spacedProfileCredentials) {
+            return spacedProfileCredentials;
+        }
         const providerIni = (0, credential_providers_1.fromIni)({ profile, ignoreCache: true });
         credentials = await providerIni();
     }
@@ -84,8 +88,10 @@ async function GetCredentials() {
         return CurrentCredentials;
     }
     try {
-        if (StatusBarItem.StatusBarItem.Current) {
-            process.env.AWS_PROFILE = StatusBarItem.StatusBarItem.Current.ActiveProfile;
+        // the active profile is shared through AWS_PROFILE, see StatusBarItem.ShareActiveProfile
+        const spacedProfileCredentials = await GetSpacedProfileCredentials(process.env.AWS_PROFILE);
+        if (spacedProfileCredentials) {
+            return spacedProfileCredentials;
         }
         const provider = (0, credential_providers_1.fromNodeProviderChain)({ ignoreCache: true });
         credentials = await provider();
@@ -103,25 +109,32 @@ async function GetIniProfileData(init = {}) {
     const profiles = await (0, parseKnownFiles_1.parseKnownFiles)(init);
     return profiles;
 }
-exports.ENV_CREDENTIALS_PATH = "AWS_SHARED_CREDENTIALS_FILE";
-const GetHomeDir = () => {
-    const { HOME, USERPROFILE, HOMEPATH, HOMEDRIVE = `C:${path_1.sep}` } = process.env;
-    if (HOME) {
-        return HOME;
+exports.GetCredentialsFilepath = getCredentialsFilepath_1.getCredentialsFilepath;
+exports.GetConfigFilepath = getConfigFilepath_1.getConfigFilepath;
+/** Region of the profile, so the right partition (GovCloud, China) is used */
+async function GetProfileRegion(profile) {
+    const { configFile, credentialsFile } = await (0, loadSharedConfigFiles_1.loadSharedConfigFiles)();
+    const config = configFile[profile || "default"];
+    const credentials = credentialsFile[profile || "default"];
+    return config?.region || credentials?.region || config?.sso_region || "us-east-1";
+}
+/**
+ * The AWS SDK can not read profiles with a space in the name, so their keys are read here.
+ */
+async function GetSpacedProfileCredentials(profile) {
+    if (!profile || !/\s/.test(profile)) {
+        return undefined;
     }
-    if (USERPROFILE) {
-        return USERPROFILE;
+    const data = (await (0, parseKnownFiles_1.parseKnownFiles)({}))[profile];
+    if (!data?.aws_access_key_id || !data.aws_secret_access_key) {
+        return undefined;
     }
-    if (HOMEPATH) {
-        return `${HOMEDRIVE}${HOMEPATH}`;
-    }
-    return (0, os_1.homedir)();
-};
-exports.GetHomeDir = GetHomeDir;
-const GetCredentialsFilepath = () => process.env[exports.ENV_CREDENTIALS_PATH] || (0, path_2.join)((0, exports.GetHomeDir)(), ".aws", "credentials");
-exports.GetCredentialsFilepath = GetCredentialsFilepath;
-const GetConfigFilepath = () => process.env[exports.ENV_CREDENTIALS_PATH] || (0, path_2.join)((0, exports.GetHomeDir)(), ".aws", "config");
-exports.GetConfigFilepath = GetConfigFilepath;
+    return {
+        accessKeyId: data.aws_access_key_id,
+        secretAccessKey: data.aws_secret_access_key,
+        sessionToken: data.aws_session_token,
+    };
+}
 async function GetSTSClient(region) {
     const credentials = await GetCredentials();
     const stsClient = new client_sts_1.STSClient({ region, credentials });
@@ -143,7 +156,7 @@ async function TestAwsConnection() {
     }
 }
 async function GetCallerIdentity() {
-    const sts = await GetSTSClient('us-east-1');
+    const sts = await GetSTSClient(await GetProfileRegion(process.env.AWS_PROFILE));
     const command = new client_sts_1.GetCallerIdentityCommand({});
     const result = await sts.send(command);
     return result;
