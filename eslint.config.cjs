@@ -3,7 +3,7 @@ const tsPlugin = require("@typescript-eslint/eslint-plugin");
 
 module.exports = [
   {
-    ignores: ["out/**", "dist/**", "**/*.d.ts"],
+    ignores: ["out/**", "out-test/**", "dist/**", "**/*.d.ts"],
   },
   {
     files: ["**/*.ts"],
