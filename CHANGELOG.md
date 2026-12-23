@@ -1,5 +1,7 @@
 # v1.4.0
-    - New Profiles page: profile details, login command per profile and auto login settings
+    - New Profiles page: a list of your profiles with the time left, details, login command and auto login settings
+    - Copy the active profile to the default profile from the Profiles page, once or automatically
+    - Export and import the login commands of all profiles as a JSON file
     - Secrets are masked until you reveal them
     - The active profile is always shared with other extensions through AWS_PROFILE
     - Profiles can be selected without a default profile
