@@ -12,6 +12,7 @@ type WebviewMessage =
     | { command: 'testConnection' }
     | { command: 'runLoginCommand' }
     | { command: 'setAutoLoginEnabled'; value: boolean }
+    | { command: 'setSidebarWidth'; value: number }
     | { command: 'exportLoginCommands' }
     | { command: 'importLoginCommands' }
     | { command: 'copyToDefault' }
@@ -164,6 +165,9 @@ export class ProfileWebview {
                 }
                 this.PostState();
                 break;
+            case 'setSidebarWidth':
+                await this.context.globalState.update('ProfilesSidebarWidth', message.value);
+                break;
             case 'exportLoginCommands':
                 await current.ExportLoginCommands();
                 break;
@@ -304,6 +308,7 @@ export class ProfileWebview {
 
     private GetHtml(webview: vscode.Webview): string {
         const nonce = this.GetNonce();
+        const sidebarWidth = Number(this.context.globalState.get('ProfilesSidebarWidth')) || 240;
         const elementsUri = webview.asWebviewUri(
             vscode.Uri.joinPath(this.context.extensionUri, 'out', 'webview', 'vscode-elements.js'),
         );
@@ -322,6 +327,7 @@ export class ProfileWebview {
             color-scheme: light dark;
             --line: var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
             --muted: var(--vscode-descriptionForeground);
+            --sidebar-width: ${sidebarWidth}px;
             --mono: var(--vscode-editor-font-family, monospace);
         }
 
@@ -349,19 +355,38 @@ export class ProfileWebview {
 
         .layout {
             display: grid;
-            grid-template-columns: 240px minmax(0, 1fr);
+            grid-template-columns: clamp(160px, var(--sidebar-width), 60vw) minmax(0, 1fr);
             height: 100vh;
         }
 
         /* Profile list */
 
         .sidebar {
+            position: relative;
             display: flex;
             flex-direction: column;
             min-height: 0;
             border-right: 1px solid var(--line);
             color: var(--vscode-sideBar-foreground, var(--vscode-foreground));
             background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+        }
+
+        .resizer {
+            position: absolute;
+            z-index: 1;
+            top: 0;
+            right: -3px;
+            bottom: 0;
+            width: 5px;
+            cursor: col-resize;
+            touch-action: none;
+        }
+
+        .resizer:hover,
+        .resizer:focus-visible,
+        .resizer.dragging {
+            outline: none;
+            background: var(--vscode-sash-hoverBorder, var(--vscode-focusBorder));
         }
 
         .sidebar-header {
@@ -612,6 +637,10 @@ export class ProfileWebview {
                 border-bottom: 1px solid var(--line);
             }
 
+            .resizer {
+                display: none;
+            }
+
             .profiles {
                 flex: none;
                 max-height: 176px;
@@ -657,6 +686,7 @@ export class ProfileWebview {
                 <button id="exportLoginCommands" class="link" type="button" title="Save the login commands of all profiles to a JSON file">Export login commands…</button>
                 <button id="importLoginCommands" class="link" type="button" title="Add login commands from a JSON file">Import login commands…</button>
             </div>
+            <div id="resizer" class="resizer" role="separator" aria-orientation="vertical" aria-label="Resize profile list" tabindex="0"></div>
         </div>
 
         <main>
@@ -1001,6 +1031,44 @@ export class ProfileWebview {
             post('setLoginCommand', { value, profile });
             render();
         }
+
+        // The width is limited by the clamp in the style, so what is shown is what gets saved
+        const resizer = byId('resizer');
+        const sidebar = resizer.parentElement;
+        const setSidebarWidth = (width) => document.documentElement.style.setProperty('--sidebar-width', width + 'px');
+        const saveSidebarWidth = () => post('setSidebarWidth', { value: Math.round(sidebar.getBoundingClientRect().width) });
+        let dragOffset = 0;
+
+        resizer.addEventListener('pointerdown', (event) => {
+            if (event.button !== 0) {
+                return;
+            }
+            event.preventDefault();
+            dragOffset = sidebar.getBoundingClientRect().right - event.clientX;
+            resizer.setPointerCapture(event.pointerId);
+            resizer.classList.add('dragging');
+        });
+        resizer.addEventListener('pointermove', (event) => {
+            if (resizer.hasPointerCapture(event.pointerId)) {
+                setSidebarWidth(event.clientX + dragOffset);
+            }
+        });
+        resizer.addEventListener('lostpointercapture', () => {
+            resizer.classList.remove('dragging');
+            saveSidebarWidth();
+        });
+        resizer.addEventListener('dblclick', () => {
+            setSidebarWidth(240);
+            saveSidebarWidth();
+        });
+        resizer.addEventListener('keydown', (event) => {
+            const step = { ArrowLeft: -20, ArrowRight: 20 }[event.key];
+            if (step) {
+                event.preventDefault();
+                setSidebarWidth(sidebar.getBoundingClientRect().width + step);
+                saveSidebarWidth();
+            }
+        });
 
         profileList.addEventListener('keydown', (event) => {
             const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];

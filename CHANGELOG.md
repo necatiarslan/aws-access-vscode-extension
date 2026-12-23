@@ -1,3 +1,5 @@
+# v1.4.1
+    - The profile list can be resized by dragging its edge
 # v1.4.0
     - New Profiles page: a list of your profiles with the time left, details, login command and auto login settings
     - Copy the active profile to the default profile from the Profiles page, once or automatically
