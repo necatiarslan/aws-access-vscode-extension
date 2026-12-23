@@ -12,7 +12,7 @@ type WebviewMessage =
     | { command: 'runLoginCommand' }
     | { command: 'setAutoLoginEnabled'; value: boolean }
     | { command: 'setActiveProfile'; profile: string }
-    | { command: 'setLoginCommand'; value: string };
+    | { command: 'setLoginCommand'; value: string; profile?: string };
 
 type ProfileWebviewState = {
     profiles: string[];
@@ -26,7 +26,9 @@ type ProfileWebviewState = {
     autoLoginEnabled: boolean;
     copyToDefaultEnabled: boolean;
     loginCommand: string;
+    loginCommandByProfile: Record<string, string>;
     profileData: Record<string, string>;
+    profileDataByProfile: Record<string, Record<string, string>>;
     credentialsFilePath: string;
     configFilePath: string;
 };
@@ -155,13 +157,18 @@ export class ProfileWebview {
                 this.PostState();
                 break;
             case 'setLoginCommand': {
+                const targetProfile = message.profile || current.ActiveProfile;
                 const value = message.value.trim();
                 if (value.length === 0) {
-                    current.AwsLoginShellCommand = undefined;
-                    current.AwsLoginShellCommandList[current.ActiveProfile] = undefined;
+                    current.AwsLoginShellCommandList[targetProfile] = undefined;
+                    if (targetProfile === current.ActiveProfile) {
+                        current.AwsLoginShellCommand = undefined;
+                    }
                 } else {
-                    current.AwsLoginShellCommand = value;
-                    current.AwsLoginShellCommandList[current.ActiveProfile] = value;
+                    current.AwsLoginShellCommandList[targetProfile] = value;
+                    if (targetProfile === current.ActiveProfile) {
+                        current.AwsLoginShellCommand = value;
+                    }
                 }
 
                 current.SaveState();
@@ -206,7 +213,9 @@ export class ProfileWebview {
                 autoLoginEnabled: true,
                 copyToDefaultEnabled: false,
                 loginCommand: '',
+                loginCommandByProfile: {},
                 profileData: {},
+                profileDataByProfile: {},
                 credentialsFilePath: api.GetCredentialsFilepath(),
                 configFilePath: api.GetConfigFilepath(),
             };
@@ -221,6 +230,24 @@ export class ProfileWebview {
                 profileData[key] = value === undefined ? '' : String(value);
             });
 
+        const profileDataByProfile: Record<string, Record<string, string>> = {};
+        current.Profiles.forEach((profile) => {
+            const data = current.IniData?.[profile] || {};
+            const normalized: Record<string, string> = {};
+            Object.keys(data)
+                .sort()
+                .forEach((key) => {
+                    const value = data[key];
+                    normalized[key] = value === undefined ? '' : String(value);
+                });
+            profileDataByProfile[profile] = normalized;
+        });
+
+        const loginCommandByProfile: Record<string, string> = {};
+        current.Profiles.forEach((profile) => {
+            loginCommandByProfile[profile] = current.GetAwsLoginCommand(profile) || '';
+        });
+
         return {
             profiles: current.Profiles,
             activeProfile: current.ActiveProfile,
@@ -233,7 +260,9 @@ export class ProfileWebview {
             autoLoginEnabled: !current.IsAutoLoginPaused,
             copyToDefaultEnabled: current.IsCopyCredentialsToDefaultProfile,
             loginCommand: current.AwsLoginShellCommand || '',
+            loginCommandByProfile,
             profileData,
+            profileDataByProfile,
             credentialsFilePath: api.GetCredentialsFilepath(),
             configFilePath: api.GetConfigFilepath(),
         };
@@ -285,7 +314,7 @@ export class ProfileWebview {
 
         .top-row {
             display: grid;
-            grid-template-columns: minmax(200px, 1fr) auto;
+            grid-template-columns: minmax(200px, 1fr) auto auto;
             gap: 12px;
             align-items: center;
         }
@@ -299,6 +328,11 @@ export class ProfileWebview {
             background: var(--vscode-testing-iconPassed);
             color: var(--vscode-editor-background);
             font-weight: 600;
+        }
+
+        .active-pill.pending {
+            background: var(--vscode-button-secondaryBackground);
+            color: var(--vscode-button-secondaryForeground);
         }
 
         .status {
@@ -380,12 +414,11 @@ export class ProfileWebview {
             <h2>AWS Profiles</h2>
             <div class="top-row">
                 <vscode-single-select id="profileSelect"></vscode-single-select>
+                <vscode-button id="setActiveBtn">Set Active</vscode-button>
                 <span id="activePill" class="active-pill">
-                    <span class="codicon codicon-check"></span>
                     Active
                 </span>
             </div>
-            <div id="statusText" class="status"></div>
             <div class="meta">
                 <div>Credentials: <a id="credentialsPath" href="#"></a></div>
                 <div>Config: <a id="configPath" href="#"></a></div>
@@ -401,6 +434,14 @@ export class ProfileWebview {
         </section>
 
         <section class="card">
+            <h3>Profile Details</h3>
+            <div id="statusText" class="status"></div>
+            <table>
+                <tbody id="profileDetailsBody"></tbody>
+            </table>
+        </section>
+
+        <section class="card">
             <h3>Auto Login</h3>
             <div class="field-row">
                 <vscode-textfield id="loginCommandInput" placeholder="aws sso login --profile my-profile"></vscode-textfield>
@@ -411,13 +452,6 @@ export class ProfileWebview {
                 <vscode-button id="runLoginBtn">Run</vscode-button>
             </div>
         </section>
-
-        <section class="card">
-            <h3>Profile Details</h3>
-            <table>
-                <tbody id="profileDetailsBody"></tbody>
-            </table>
-        </section>
     </div>
 
     <script nonce="${nonce}" type="module">
@@ -426,6 +460,7 @@ export class ProfileWebview {
         const vscode = acquireVsCodeApi();
 
         const profileSelect = document.getElementById('profileSelect');
+        const setActiveBtn = document.getElementById('setActiveBtn');
         const activePill = document.getElementById('activePill');
         const statusText = document.getElementById('statusText');
         const credentialsPath = document.getElementById('credentialsPath');
@@ -439,35 +474,65 @@ export class ProfileWebview {
         const profileDetailsBody = document.getElementById('profileDetailsBody');
 
         let currentState = undefined;
+        let pendingProfile = undefined;
 
         function post(command, payload = {}) {
             vscode.postMessage({ command, ...payload });
         }
 
         function setActionsDisabled(disabled) {
-            [refreshBtn, testConnectionBtn, runLoginBtn, saveLoginBtn].forEach((btn) => {
+            [refreshBtn, testConnectionBtn, runLoginBtn, saveLoginBtn, setActiveBtn].forEach((btn) => {
                 btn.disabled = disabled;
             });
         }
 
+        function updateSetActiveButtonState() {
+            if (!currentState) {
+                setActiveBtn.disabled = true;
+                return;
+            }
+
+            const selectedProfile = pendingProfile || profileSelect.value || currentState.activeProfile;
+            setActiveBtn.disabled = !selectedProfile || selectedProfile === currentState.activeProfile;
+        }
+
+        function getSelectedProfile(state) {
+            return pendingProfile && state.profiles.includes(pendingProfile)
+                ? pendingProfile
+                : state.activeProfile;
+        }
+
         function renderProfileOptions(state) {
+            const selectedProfile = getSelectedProfile(state);
+
             profileSelect.innerHTML = '';
 
             for (const profile of state.profiles) {
                 const option = document.createElement('vscode-option');
                 option.value = profile;
                 option.textContent = profile;
-                if (profile === state.activeProfile) {
+                if (profile === selectedProfile) {
                     option.setAttribute('selected', 'true');
                 }
                 profileSelect.appendChild(option);
             }
 
-            profileSelect.value = state.activeProfile;
+            profileSelect.value = selectedProfile;
+            if (selectedProfile === state.activeProfile) {
+                activePill.classList.remove('pending');
+                activePill.textContent = state.activeProfile;
+            } else {
+                activePill.classList.add('pending');
+                activePill.textContent = selectedProfile;
+            }
             activePill.title = 'Active profile: ' + state.activeProfile;
+            updateSetActiveButtonState();
         }
 
-        function renderStatus(state) {
+        function renderStatus(state, selectedProfile) {
+            const selectedData = (state.profileDataByProfile && state.profileDataByProfile[selectedProfile]) || {};
+            const tokenExpiration = selectedData.token_expiration;
+
             if (!state.hasCredentials) {
                 statusText.className = 'status expired';
                 statusText.textContent = 'No AWS credentials found.';
@@ -480,24 +545,39 @@ export class ProfileWebview {
                 return;
             }
 
-            if (!state.hasExpiration) {
+            if (!tokenExpiration) {
                 statusText.className = 'status ok';
                 statusText.textContent = 'Profile has no token expiration.';
                 return;
             }
 
-            if (state.isExpired) {
+            const expireDate = new Date(tokenExpiration);
+            const now = new Date();
+            const isExpired = expireDate < now;
+            const ms = Math.abs(expireDate.valueOf() - now.valueOf());
+            const totalSeconds = Math.floor(ms / 1000);
+            const totalMinutes = Math.floor(totalSeconds / 60);
+            const hours = Math.floor(totalMinutes / 60);
+            const minutes = totalMinutes % 60;
+            const seconds = totalSeconds % 60;
+            const pad = (value) => String(value).padStart(2, '0');
+            const expireTime = hours === 0
+                ? pad(minutes) + ':' + pad(seconds)
+                : pad(hours) + ':' + pad(minutes);
+
+            if (isExpired) {
                 statusText.className = 'status expired';
-                statusText.textContent = 'Token expired (' + state.expireTime + ' ago).';
+                statusText.textContent = 'Token expired (' + expireTime + ' ago).';
                 return;
             }
 
             statusText.className = 'status ok';
-            statusText.textContent = 'Token expires in ' + state.expireTime + ' (' + state.expirationDate + ').';
+            statusText.textContent = 'Token expires in ' + expireTime + ' (' + tokenExpiration + ').';
         }
 
-        function renderDetails(state) {
-            const entries = Object.entries(state.profileData || {});
+        function renderDetails(state, selectedProfile) {
+            const selectedData = (state.profileDataByProfile && state.profileDataByProfile[selectedProfile]) || {};
+            const entries = Object.entries(selectedData);
             if (entries.length === 0) {
                 profileDetailsBody.innerHTML = '<tr><td class="empty" colspan="2">No profile data available.</td></tr>';
                 return;
@@ -518,11 +598,15 @@ export class ProfileWebview {
 
         function render(state) {
             currentState = state;
+            if (pendingProfile === state.activeProfile) {
+                pendingProfile = undefined;
+            }
+            const selectedProfile = getSelectedProfile(state);
             renderProfileOptions(state);
-            renderStatus(state);
-            renderDetails(state);
+            renderStatus(state, selectedProfile);
+            renderDetails(state, selectedProfile);
             autoLoginCheckbox.checked = state.autoLoginEnabled;
-            loginCommandInput.value = state.loginCommand || '';
+            loginCommandInput.value = (state.loginCommandByProfile && state.loginCommandByProfile[selectedProfile]) || '';
             credentialsPath.textContent = state.credentialsFilePath;
             credentialsPath.title = state.credentialsFilePath;
             configPath.textContent = state.configFilePath;
@@ -530,7 +614,23 @@ export class ProfileWebview {
         }
 
         profileSelect.addEventListener('change', () => {
-            post('setActiveProfile', { profile: profileSelect.value });
+            pendingProfile = profileSelect.value;
+            updateSetActiveButtonState();
+            if (currentState) {
+                render(currentState);
+            }
+        });
+
+        setActiveBtn.addEventListener('click', () => {
+            const selectedProfile = pendingProfile || profileSelect.value;
+            if (!selectedProfile || !currentState || selectedProfile === currentState.activeProfile) {
+                updateSetActiveButtonState();
+                return;
+            }
+
+            setActionsDisabled(true);
+            post('setActiveProfile', { profile: selectedProfile });
+            setActionsDisabled(false);
         });
 
         refreshBtn.addEventListener('click', async () => {
@@ -562,7 +662,8 @@ export class ProfileWebview {
         });
 
         saveLoginBtn.addEventListener('click', () => {
-            post('setLoginCommand', { value: loginCommandInput.value || '' });
+            const selectedProfile = currentState ? getSelectedProfile(currentState) : undefined;
+            post('setLoginCommand', { value: loginCommandInput.value || '', profile: selectedProfile });
         });
 
         window.addEventListener('message', (event) => {
