@@ -77,8 +77,7 @@ export class ProfileWebview {
                 enableScripts: true,
                 retainContextWhenHidden: true,
                 localResourceRoots: [
-                    this.context.extensionUri,
-                    vscode.Uri.joinPath(this.context.extensionUri, 'node_modules'),
+                    vscode.Uri.joinPath(this.context.extensionUri, 'out', 'webview'),
                 ],
             },
         );
@@ -282,10 +281,7 @@ export class ProfileWebview {
     private GetHtml(webview: vscode.Webview): string {
         const nonce = this.GetNonce();
         const elementsUri = webview.asWebviewUri(
-            vscode.Uri.joinPath(this.context.extensionUri, 'node_modules', '@vscode-elements', 'elements', 'dist', 'bundled.js'),
-        );
-        const codiconsUri = webview.asWebviewUri(
-            vscode.Uri.joinPath(this.context.extensionUri, 'node_modules', '@vscode', 'codicons', 'dist', 'codicon.css'),
+            vscode.Uri.joinPath(this.context.extensionUri, 'out', 'webview', 'vscode-elements.js'),
         );
 
         return `<!DOCTYPE html>
@@ -297,7 +293,6 @@ export class ProfileWebview {
         http-equiv="Content-Security-Policy"
         content="default-src 'none'; img-src ${webview.cspSource} https:; style-src ${webview.cspSource} 'unsafe-inline'; script-src ${webview.cspSource} 'nonce-${nonce}';"
     />
-    <link href="${codiconsUri}" rel="stylesheet" />
     <style>
         :root {
             color-scheme: light dark;

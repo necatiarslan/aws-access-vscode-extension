@@ -105,5 +105,6 @@ dist
 *.DS_store
 unpacked_vsix/
 
-# compiled tests
-out-test
+# compiled extension and tests
+/out
+/out-test

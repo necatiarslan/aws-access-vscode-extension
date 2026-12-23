@@ -1,3 +1,18 @@
+# v1.4.0
+    - New Profiles page: profile details, login command per profile and auto login settings
+    - Secrets are masked until you reveal them
+    - The active profile is always shared with other extensions through AWS_PROFILE
+    - Profiles can be selected without a default profile
+    - Profile names can contain spaces
+    - Auto login also runs if the token expired while the computer was asleep
+    - Copy to default profile removes stale tokens and backs up the original credentials file once
+    - Test connectivity shows success only if AWS accepts the credentials, and uses the region of the profile
+    - Open config file respects AWS_CONFIG_FILE
+    - The login command can be cleared, and is no longer written to the log
+    - The login terminal closes in cmd and Git Bash too
+    - Smaller package
+# v1.3.3
+    - Login terminal closes without an exit code warning
 # v1.3.0
     - Select Profile Button
     - Auto Refresh issue fixed 

@@ -1,12 +1,9 @@
-.vscode/**
-.vscode-test/**
-src/**
-out-test/**
-.github/**
-.gitignore
-.yarnrc
-vsc-extension-quickstart.md
-**/tsconfig*.json
-**/.eslintrc.json
-**/*.map
-**/*.ts
+# Only the files listed with ! are packaged
+**
+!package.json
+!README.md
+!CHANGELOG.md
+!LICENSE
+!media/**
+!out/extension.js
+!out/webview/**
