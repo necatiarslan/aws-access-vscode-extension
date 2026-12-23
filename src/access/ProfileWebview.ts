@@ -12,6 +12,10 @@ type WebviewMessage =
     | { command: 'testConnection' }
     | { command: 'runLoginCommand' }
     | { command: 'setAutoLoginEnabled'; value: boolean }
+    | { command: 'exportLoginCommands' }
+    | { command: 'importLoginCommands' }
+    | { command: 'copyToDefault' }
+    | { command: 'setCopyToDefaultEnabled'; value: boolean }
     | { command: 'setActiveProfile'; profile: string }
     | { command: 'selectProfile'; profile: string }
     | { command: 'revealSecret'; profile: string; key: string }
@@ -21,15 +25,15 @@ type ProfileWebviewState = {
     profiles: string[];
     activeProfile: string;
     hasCredentials: boolean;
-    hasIniCredentials: boolean;
-    hasExpiration: boolean;
-    isExpired: boolean;
-    expirationDate: string;
-    expireTime: string;
+    /** token_expiration of the profiles which have one */
+    expirationByProfile: Record<string, string>;
     autoLoginEnabled: boolean;
     copyToDefaultEnabled: boolean;
-    loginCommand: string;
+    /** Why the active profile can not be copied to default, empty if it can be */
+    copyToDefaultBlocker: string;
     loginCommandByProfile: Record<string, string>;
+    /** Also counts the commands of profiles that do not exist on this machine */
+    hasLoginCommands: boolean;
     /** Profile shown in the details, its secrets are masked */
     detailsProfile: string;
     profileData: Record<string, string>;
@@ -87,7 +91,11 @@ export class ProfileWebview {
         this.panel.webview.onDidReceiveMessage(
             async (rawMessage: unknown) => {
                 const message = rawMessage as WebviewMessage;
-                await this.OnMessage(message);
+                try {
+                    await this.OnMessage(message);
+                } finally {
+                    this.panel?.webview.postMessage({ type: 'done', command: message.command });
+                }
             },
             undefined,
             this.context.subscriptions,
@@ -153,6 +161,23 @@ export class ProfileWebview {
                 if (current.IsAutoLoginPaused === message.value) {
                     current.PauseAutoLogin();
                     current.RefreshText();
+                }
+                this.PostState();
+                break;
+            case 'exportLoginCommands':
+                await current.ExportLoginCommands();
+                break;
+            case 'importLoginCommands':
+                await current.ImportLoginCommands();
+                this.PostState();
+                break;
+            case 'copyToDefault':
+                await current.CopyActiveProfileToDefault();
+                this.PostState();
+                break;
+            case 'setCopyToDefaultEnabled':
+                if (current.IsCopyCredentialsToDefaultProfile !== message.value) {
+                    await current.CopyCredentialsToDefaultProfile();
                 }
                 this.PostState();
                 break;
@@ -228,15 +253,12 @@ export class ProfileWebview {
                 profiles: [],
                 activeProfile: 'default',
                 hasCredentials: false,
-                hasIniCredentials: false,
-                hasExpiration: false,
-                isExpired: false,
-                expirationDate: '',
-                expireTime: '',
+                expirationByProfile: {},
                 autoLoginEnabled: true,
                 copyToDefaultEnabled: false,
-                loginCommand: '',
+                copyToDefaultBlocker: '',
                 loginCommandByProfile: {},
+                hasLoginCommands: false,
                 detailsProfile: 'default',
                 profileData: {},
                 secretKeys: [],
@@ -251,8 +273,13 @@ export class ProfileWebview {
         const detailsProfile = this.selectedProfile || current.ActiveProfile;
 
         const loginCommandByProfile: Record<string, string> = {};
+        const expirationByProfile: Record<string, string> = {};
         current.Profiles.forEach((profile) => {
             loginCommandByProfile[profile] = current.GetAwsLoginCommand(profile) || '';
+            const expiration = current.GetCredentialValue(profile, 'token_expiration');
+            if (expiration) {
+                expirationByProfile[profile] = expiration;
+            }
         });
 
         const profileData = MaskProfileData(current.IniData?.[detailsProfile]);
@@ -261,15 +288,12 @@ export class ProfileWebview {
             profiles: current.Profiles,
             activeProfile: current.ActiveProfile,
             hasCredentials: current.HasCredentials,
-            hasIniCredentials: current.HasIniCredentials,
-            hasExpiration: current.HasExpiration,
-            isExpired: current.IsExpired,
-            expirationDate: current.ExpirationDateString || '',
-            expireTime: current.ExpireTime,
+            expirationByProfile,
             autoLoginEnabled: !current.IsAutoLoginPaused,
             copyToDefaultEnabled: current.IsCopyCredentialsToDefaultProfile,
-            loginCommand: current.AwsLoginShellCommand || '',
+            copyToDefaultBlocker: current.CopyToDefaultBlocker || '',
             loginCommandByProfile,
+            hasLoginCommands: current.HasLoginCommands,
             detailsProfile,
             profileData,
             secretKeys: Object.keys(profileData).filter(IsSecretKey),
@@ -296,455 +320,747 @@ export class ProfileWebview {
     <style>
         :root {
             color-scheme: light dark;
+            --line: var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+            --muted: var(--vscode-descriptionForeground);
+            --mono: var(--vscode-editor-font-family, monospace);
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        [hidden] {
+            display: none !important;
         }
 
         body {
             margin: 0;
-            padding: 16px;
+            padding: 0;
             font-family: var(--vscode-font-family);
-            color: var(--vscode-editor-foreground);
+            font-size: var(--vscode-font-size, 13px);
+            line-height: 1.45;
+            color: var(--vscode-foreground);
             background: var(--vscode-editor-background);
+        }
+
+        h1, h2, p, dl, dd {
+            margin: 0;
         }
 
         .layout {
             display: grid;
-            gap: 16px;
+            grid-template-columns: 240px minmax(0, 1fr);
+            height: 100vh;
         }
 
-        .card {
-            border: 1px solid var(--vscode-panel-border);
-            border-radius: 8px;
-            padding: 12px;
-            background: color-mix(in srgb, var(--vscode-editor-background) 85%, var(--vscode-editor-foreground) 15%);
+        /* Profile list */
+
+        .sidebar {
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+            border-right: 1px solid var(--line);
+            color: var(--vscode-sideBar-foreground, var(--vscode-foreground));
+            background: var(--vscode-sideBar-background, var(--vscode-editor-background));
         }
 
-        .top-row {
-            display: grid;
-            grid-template-columns: minmax(200px, 1fr) auto auto;
-            gap: 12px;
+        .sidebar-header {
+            display: flex;
             align-items: center;
+            justify-content: space-between;
+            padding: 12px 8px 8px 16px;
         }
 
-        .active-pill {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            padding: 6px 10px;
-            border-radius: 999px;
-            background: var(--vscode-testing-iconPassed);
-            color: var(--vscode-editor-background);
+        .sidebar-header h2 {
+            font-size: inherit;
             font-weight: 600;
         }
 
-        .active-pill.pending {
-            background: var(--vscode-button-secondaryBackground);
-            color: var(--vscode-button-secondaryForeground);
+        .filter {
+            padding: 0 12px 8px;
         }
 
-        .status {
-            font-size: 13px;
-            line-height: 1.4;
+        .filter vscode-textfield {
+            width: 100%;
         }
 
-        .status.expired {
-            color: var(--vscode-errorForeground);
+        .profiles {
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
         }
 
-        .status.ok {
-            color: var(--vscode-testing-iconPassed);
-        }
-
-        .button-row {
+        .profile {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-            gap: 10px;
-        }
-
-        .field-row {
-            display: grid;
-            grid-template-columns: 1fr auto;
-            gap: 10px;
-            align-items: end;
-        }
-
-        .meta {
-            margin-top: 8px;
-            font-size: 12px;
-            opacity: 0.9;
-            word-break: break-all;
-        }
-
-        .meta a, td a {
-            color: var(--vscode-textLink-foreground);
-            text-decoration: underline;
+            grid-template-columns: 16px minmax(0, 1fr) auto;
+            gap: 6px;
+            align-items: center;
+            width: 100%;
+            min-height: 28px;
+            padding: 4px 12px 4px 10px;
+            border: 0;
+            font: inherit;
+            text-align: left;
+            color: inherit;
+            background: none;
             cursor: pointer;
         }
 
-        .meta a:hover, td a:hover {
-            color: var(--vscode-textLink-activeForeground);
+        .profile:hover {
+            background: var(--vscode-list-hoverBackground);
         }
 
-        table {
-            width: 100%;
-            border-collapse: collapse;
-            font-size: 12px;
+        .profile[aria-current="true"] {
+            color: var(--vscode-list-activeSelectionForeground);
+            background: var(--vscode-list-activeSelectionBackground);
+            outline: 1px solid var(--vscode-contrastActiveBorder, transparent);
+            outline-offset: -1px;
         }
 
-        td {
-            word-break: break-all;
+        .profile:focus-visible {
+            outline: 1px solid var(--vscode-focusBorder);
+            outline-offset: -1px;
         }
 
-        th, td {
-            text-align: left;
-            border-bottom: 1px solid var(--vscode-panel-border);
-            padding: 8px 6px;
-            vertical-align: top;
+        .profile-name {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
 
-        th {
-            width: 35%;
-            color: var(--vscode-descriptionForeground);
+        .profile.active .profile-name {
             font-weight: 600;
         }
 
-        .empty {
-            color: var(--vscode-descriptionForeground);
-            font-style: italic;
+        .profile .check {
+            visibility: hidden;
         }
 
-        h2, h3 {
-            margin: 0 0 10px;
-            font-weight: 700;
+        .profile.active .check {
+            visibility: visible;
+        }
+
+        .profile-time {
+            font-size: 0.92em;
+            font-variant-numeric: tabular-nums;
+            color: var(--muted);
+        }
+
+        .profile[aria-current="true"] .profile-time {
+            color: inherit;
+        }
+
+        .note {
+            padding: 4px 16px;
+            color: var(--muted);
+        }
+
+        .files {
+            padding: 10px 16px 12px;
+            border-top: 1px solid var(--line);
+        }
+
+        /* Selected profile */
+
+        main {
+            min-width: 0;
+            overflow-y: auto;
+            padding: 24px 32px 40px;
+        }
+
+        .content {
+            max-width: 760px;
+        }
+
+        .heading {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12px 24px;
+            align-items: flex-start;
+            justify-content: space-between;
+        }
+
+        h1 {
+            font-size: 1.6em;
+            font-weight: 600;
+            line-height: 1.25;
+            overflow-wrap: anywhere;
+        }
+
+        .status {
+            margin-top: 4px;
+            font-variant-numeric: tabular-nums;
+            color: var(--muted);
+        }
+
+        .status.ok {
+            color: var(--vscode-foreground);
+        }
+
+        .status.warning {
+            color: var(--vscode-editorWarning-foreground);
+        }
+
+        .status.error {
+            color: var(--vscode-errorForeground);
+        }
+
+        .actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        section {
+            margin-top: 28px;
+        }
+
+        section h2 {
+            margin-bottom: 8px;
+            font-size: 1.08em;
+            font-weight: 600;
+        }
+
+        .hint {
+            margin-top: 6px;
+            color: var(--muted);
+        }
+
+        .command {
+            display: flex;
+            gap: 8px;
+        }
+
+        .command vscode-textfield {
+            flex: 1;
+            width: auto;
+            min-width: 0;
+            --vscode-font-family: var(--mono);
+        }
+
+        .option {
+            margin-top: 16px;
+        }
+
+        .option .hint {
+            margin: 0 0 0 27px;
+        }
+
+        .property {
+            display: grid;
+            grid-template-columns: minmax(140px, 220px) minmax(0, 1fr) auto;
+            gap: 16px;
+            padding: 7px 0;
+            border-top: 1px solid var(--line);
+        }
+
+        .property:last-child {
+            border-bottom: 1px solid var(--line);
+        }
+
+        .property dt {
+            color: var(--muted);
+            overflow-wrap: anywhere;
+        }
+
+        .property dd {
+            font-family: var(--mono);
+            overflow-wrap: anywhere;
+        }
+
+        .link {
+            padding: 0;
+            border: 0;
+            font: inherit;
+            text-align: left;
+            color: var(--vscode-textLink-foreground);
+            background: none;
+            cursor: pointer;
+        }
+
+        .link:hover {
+            color: var(--vscode-textLink-activeForeground);
+            text-decoration: underline;
+        }
+
+        .link:focus-visible {
+            outline: 1px solid var(--vscode-focusBorder);
+            outline-offset: 2px;
+        }
+
+        .link:disabled {
+            color: var(--vscode-disabledForeground, var(--muted));
+            text-decoration: none;
+            cursor: default;
+        }
+
+        .files .link {
+            display: block;
+            padding: 2px 0;
+        }
+
+        /* Narrow editor groups: list above the details */
+
+        @media (max-width: 620px) {
+            .layout {
+                display: block;
+                height: auto;
+            }
+
+            .sidebar {
+                border-right: 0;
+                border-bottom: 1px solid var(--line);
+            }
+
+            .profiles {
+                flex: none;
+                max-height: 176px;
+            }
+
+            .files {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 0 16px;
+                border-top: 0;
+            }
+
+            main {
+                padding: 20px 16px 32px;
+            }
+
+            .property {
+                grid-template-columns: minmax(0, 1fr) auto;
+                gap: 2px 12px;
+            }
+
+            .property dt {
+                grid-column: 1 / -1;
+            }
         }
     </style>
 </head>
 <body>
     <div class="layout">
-        <section class="card">
-            <h2>AWS Profiles</h2>
-            <div class="top-row">
-                <vscode-single-select id="profileSelect"></vscode-single-select>
-                <vscode-button id="setActiveBtn">Set Active</vscode-button>
-                <span id="activePill" class="active-pill">
-                    Active
-                </span>
+        <div class="sidebar">
+            <div class="sidebar-header">
+                <h2>Profiles</h2>
+                <vscode-button id="refreshBtn" secondary title="Read the AWS credentials and config files again">Reload</vscode-button>
             </div>
-            <div class="meta">
-                <div>Credentials: <a id="credentialsPath" href="#"></a></div>
-                <div>Config: <a id="configPath" href="#"></a></div>
+            <div id="filterRow" class="filter" hidden>
+                <vscode-textfield id="filterInput" placeholder="Filter profiles" label="Filter profiles"></vscode-textfield>
             </div>
-        </section>
+            <nav id="profileList" class="profiles" aria-label="AWS profiles"></nav>
+            <p id="noMatch" class="note" hidden>No matching profiles</p>
+            <div class="files">
+                <button id="credentialsFile" class="link" type="button">Open credentials file</button>
+                <button id="configFile" class="link" type="button">Open config file</button>
+                <button id="exportLoginCommands" class="link" type="button" title="Save the login commands of all profiles to a JSON file">Export login commands…</button>
+                <button id="importLoginCommands" class="link" type="button" title="Add login commands from a JSON file">Import login commands…</button>
+            </div>
+        </div>
 
-        <section class="card">
-            <h3>Actions</h3>
-            <div class="button-row">
-                <vscode-button id="refreshBtn">Refresh Credentials</vscode-button>
-                <vscode-button id="testConnectionBtn">Test Connection</vscode-button>
+        <main>
+            <div id="empty" class="content" hidden>
+                <h1>No profiles found</h1>
+                <p id="emptyStatus" class="status"></p>
+                <p class="hint">Add a profile to one of these files, then select Reload.</p>
+                <section>
+                    <dl>
+                        <div class="property"><dt>Credentials file</dt><dd id="credentialsPath"></dd></div>
+                        <div class="property"><dt>Config file</dt><dd id="configPath"></dd></div>
+                    </dl>
+                </section>
             </div>
-        </section>
 
-        <section class="card">
-            <h3>Profile Details</h3>
-            <div id="statusText" class="status"></div>
-            <table>
-                <tbody id="profileDetailsBody"></tbody>
-            </table>
-        </section>
+            <div id="details" class="content" hidden>
+                <div class="heading">
+                    <div>
+                        <h1 id="profileName"></h1>
+                        <p id="statusText" class="status"></p>
+                    </div>
+                    <div class="actions">
+                        <vscode-button id="setActiveBtn">Set as active</vscode-button>
+                        <vscode-button id="runLoginBtn">Run login</vscode-button>
+                        <vscode-button id="testConnectionBtn" secondary>Test connection</vscode-button>
+                    </div>
+                </div>
 
-        <section class="card">
-            <h3>Auto Login</h3>
-            <div class="field-row">
-                <vscode-textfield id="loginCommandInput" placeholder="aws sso login --profile my-profile"></vscode-textfield>
-                <vscode-checkbox id="autoLoginCheckbox">Enabled</vscode-checkbox>
-                <vscode-button id="saveLoginBtn">Save</vscode-button>
+                <section>
+                    <h2>Login command</h2>
+                    <div class="command">
+                        <vscode-textfield id="loginCommandInput" label="Login command"></vscode-textfield>
+                        <vscode-button id="saveLoginBtn" secondary>Save</vscode-button>
+                    </div>
+                    <p class="hint">Runs in a terminal to renew this profile's credentials. Leave empty to remove it.</p>
+                    <div class="option">
+                        <vscode-checkbox id="autoLoginCheckbox">Log in automatically when the token expires</vscode-checkbox>
+                        <p class="hint">Applies to the active profile, once you have logged in from this window.</p>
+                    </div>
+                </section>
+
+                <section>
+                    <h2>Copy to default profile</h2>
+                    <vscode-button id="copyToDefaultBtn" secondary>Copy now</vscode-button>
+                    <p id="copyToDefaultHint" class="hint"></p>
+                    <div class="option">
+                        <vscode-checkbox id="copyToDefaultCheckbox">Copy automatically</vscode-checkbox>
+                        <p class="hint">Copies the active profile each time its credentials are loaded, such as after a login or a profile change.</p>
+                    </div>
+                </section>
+
+                <section>
+                    <h2>Properties</h2>
+                    <dl id="properties"></dl>
+                    <p id="noProperties" class="hint" hidden>This profile has no properties.</p>
+                </section>
             </div>
-            <div class="button-row" style="margin-top: 10px;">
-                <vscode-button id="runLoginBtn">Run</vscode-button>
-            </div>
-        </section>
+        </main>
     </div>
 
     <script nonce="${nonce}" type="module">
         import '${elementsUri}';
 
         const vscode = acquireVsCodeApi();
+        const byId = (id) => document.getElementById(id);
 
-        const profileSelect = document.getElementById('profileSelect');
-        const setActiveBtn = document.getElementById('setActiveBtn');
-        const activePill = document.getElementById('activePill');
-        const statusText = document.getElementById('statusText');
-        const credentialsPath = document.getElementById('credentialsPath');
-        const configPath = document.getElementById('configPath');
-        const refreshBtn = document.getElementById('refreshBtn');
-        const testConnectionBtn = document.getElementById('testConnectionBtn');
-        const runLoginBtn = document.getElementById('runLoginBtn');
-        const autoLoginCheckbox = document.getElementById('autoLoginCheckbox');
-        const loginCommandInput = document.getElementById('loginCommandInput');
-        const saveLoginBtn = document.getElementById('saveLoginBtn');
-        const profileDetailsBody = document.getElementById('profileDetailsBody');
+        const refreshBtn = byId('refreshBtn');
+        const filterInput = byId('filterInput');
+        const profileList = byId('profileList');
+        const statusText = byId('statusText');
+        const setActiveBtn = byId('setActiveBtn');
+        const runLoginBtn = byId('runLoginBtn');
+        const testConnectionBtn = byId('testConnectionBtn');
+        const loginCommandInput = byId('loginCommandInput');
+        const saveLoginBtn = byId('saveLoginBtn');
+        const autoLoginCheckbox = byId('autoLoginCheckbox');
+        const copyToDefaultBtn = byId('copyToDefaultBtn');
+        const copyToDefaultCheckbox = byId('copyToDefaultCheckbox');
+        const properties = byId('properties');
 
-        let currentState = undefined;
-        let pendingProfile = undefined;
-        let lastStateKey = undefined;
-        let loginInputProfile = undefined;
-        let loginInputDirty = false;
-        let secretCells = {};
+        const FILTER_FROM = 10;
+        const WARN_BELOW_MS = 10 * 60 * 1000;
+
+        // Buttons of the actions which take a while, by command
+        const slowActions = {
+            refreshCredentials: { button: refreshBtn, label: 'Reload', busyLabel: 'Reloading…' },
+            testConnection: { button: testConnectionBtn, label: 'Test connection', busyLabel: 'Testing…' },
+            copyToDefault: { button: copyToDefaultBtn, label: 'Copy now', busyLabel: 'Copying…' },
+            setActiveProfile: { button: setActiveBtn, label: 'Set as active', busyLabel: 'Activating…' },
+        };
+
+        let state = undefined;
+        let pendingProfile = undefined; // selected in the list, but not the active one
+        let listKey = undefined;
+        let propertiesKey = undefined;
+        let rows = new Map();
+        let secrets = new Map();
+        const drafts = new Map(); // unsaved login commands by profile
+        const busy = new Set();
 
         function post(command, payload = {}) {
             vscode.postMessage({ command, ...payload });
         }
 
-        function setActionsDisabled(disabled) {
-            [refreshBtn, testConnectionBtn, runLoginBtn, saveLoginBtn, setActiveBtn].forEach((btn) => {
-                btn.disabled = disabled;
-            });
-        }
-
-        function updateSetActiveButtonState() {
-            if (!currentState) {
-                setActiveBtn.disabled = true;
+        function startSlowAction(command, payload) {
+            if (busy.has(command)) {
                 return;
             }
-
-            const selectedProfile = pendingProfile || profileSelect.value || currentState.activeProfile;
-            setActiveBtn.disabled = !selectedProfile || selectedProfile === currentState.activeProfile;
+            busy.add(command);
+            render();
+            post(command, payload);
         }
 
-        function getSelectedProfile(state) {
-            return pendingProfile && state.profiles.includes(pendingProfile)
-                ? pendingProfile
-                : state.activeProfile;
+        function selectedProfile() {
+            return pendingProfile && state.profiles.includes(pendingProfile) ? pendingProfile : state.activeProfile;
         }
 
-        function renderProfileOptions(state) {
-            const selectedProfile = getSelectedProfile(state);
-
-            profileSelect.innerHTML = '';
-
-            for (const profile of state.profiles) {
-                const option = document.createElement('vscode-option');
-                option.value = profile;
-                option.textContent = profile;
-                if (profile === selectedProfile) {
-                    option.setAttribute('selected', 'true');
-                }
-                profileSelect.appendChild(option);
-            }
-
-            profileSelect.value = selectedProfile;
-            if (selectedProfile === state.activeProfile) {
-                activePill.classList.remove('pending');
-                activePill.textContent = state.activeProfile;
-            } else {
-                activePill.classList.add('pending');
-                activePill.textContent = selectedProfile;
-            }
-            activePill.title = 'Active profile: ' + state.activeProfile;
-            updateSetActiveButtonState();
+        function selectProfile(profile) {
+            pendingProfile = profile;
+            post('selectProfile', { profile });
+            render();
         }
 
-        function renderStatus(state, selectedProfile) {
-            const selectedData = state.detailsProfile === selectedProfile ? state.profileData : {};
-            const tokenExpiration = selectedData.token_expiration;
+        /** Time left until the token of the profile expires, undefined if it is not known */
+        function millisecondsLeft(profile) {
+            const time = Date.parse(state.expirationByProfile[profile] || '');
+            return Number.isNaN(time) ? undefined : time - Date.now();
+        }
 
-            if (!state.hasCredentials) {
-                statusText.className = 'status expired';
-                statusText.textContent = 'No AWS credentials found.';
-                return;
-            }
-
-            if (!state.hasIniCredentials) {
-                statusText.className = 'status ok';
-                statusText.textContent = 'Credentials are available from provider chain.';
-                return;
-            }
-
-            if (!tokenExpiration) {
-                statusText.className = 'status ok';
-                statusText.textContent = 'Profile has no token expiration.';
-                return;
-            }
-
-            const expireDate = new Date(tokenExpiration);
-            const now = new Date();
-            const isExpired = expireDate < now;
-            const ms = Math.abs(expireDate.valueOf() - now.valueOf());
-            const totalSeconds = Math.floor(ms / 1000);
-            const totalMinutes = Math.floor(totalSeconds / 60);
-            const hours = Math.floor(totalMinutes / 60);
-            const minutes = totalMinutes % 60;
-            const seconds = totalSeconds % 60;
+        /** The two largest units, like 3d 4h, 1h 05m or 9m 40s */
+        function formatDuration(ms) {
             const pad = (value) => String(value).padStart(2, '0');
-            const expireTime = hours === 0
-                ? pad(minutes) + ':' + pad(seconds)
-                : pad(hours) + ':' + pad(minutes);
+            const seconds = Math.floor(Math.abs(ms) / 1000);
+            const minutes = Math.floor(seconds / 60);
+            const hours = Math.floor(minutes / 60);
+            const days = Math.floor(hours / 24);
+            if (days > 0) {
+                return days + 'd ' + (hours % 24) + 'h';
+            }
+            if (hours > 0) {
+                return hours + 'h ' + pad(minutes % 60) + 'm';
+            }
+            return minutes > 0 ? minutes + 'm ' + pad(seconds % 60) + 's' : seconds + 's';
+        }
 
-            if (isExpired) {
-                statusText.className = 'status expired';
-                statusText.textContent = 'Token expired (' + expireTime + ' ago).';
+        function getStatus(profile) {
+            const isActive = profile === state.activeProfile;
+            const prefix = isActive ? 'Active profile. ' : '';
+            const left = millisecondsLeft(profile);
+
+            if (isActive && !state.hasCredentials) {
+                return { level: 'error', text: prefix + 'No usable credentials found.' };
+            }
+            if (left === undefined) {
+                return { level: isActive ? 'ok' : '', text: prefix + 'No token expiration recorded.' };
+            }
+            if (left <= 0) {
+                return { level: 'error', text: prefix + 'Token expired ' + formatDuration(left) + ' ago.' };
+            }
+            const date = new Date(state.expirationByProfile[profile]);
+            const at = date.toDateString() === new Date().toDateString()
+                ? date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+                : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+            return {
+                level: left < WARN_BELOW_MS ? 'warning' : 'ok',
+                text: prefix + 'Token expires in ' + formatDuration(left) + ', at ' + at + '.',
+            };
+        }
+
+        function setText(element, text) {
+            if (element.textContent !== text) {
+                element.textContent = text;
+            }
+        }
+
+        function createRow(profile) {
+            const row = document.createElement('button');
+            const icon = document.createElement('span');
+            const name = document.createElement('span');
+            const time = document.createElement('span');
+            row.type = 'button';
+            row.title = profile;
+            icon.className = 'check';
+            icon.textContent = '✓';
+            icon.setAttribute('aria-hidden', 'true');
+            name.className = 'profile-name';
+            name.textContent = profile;
+            time.className = 'profile-time';
+            row.append(icon, name, time);
+            row.addEventListener('click', () => selectProfile(profile));
+            return { row, time };
+        }
+
+        function renderList(selected) {
+            // Keep the rows while the profiles are the same, so focus and scroll are not lost
+            const key = JSON.stringify(state.profiles);
+            if (key !== listKey) {
+                listKey = key;
+                rows = new Map(state.profiles.map((profile) => [profile, createRow(profile)]));
+                profileList.replaceChildren(...[...rows.values()].map(({ row }) => row));
+            }
+
+            const canFilter = state.profiles.length >= FILTER_FROM;
+            const filter = canFilter ? (filterInput.value || '').trim().toLowerCase() : '';
+            let matches = 0;
+            for (const [profile, { row, time }] of rows) {
+                const isActive = profile === state.activeProfile;
+                const left = millisecondsLeft(profile);
+                row.className = isActive ? 'profile active' : 'profile';
+                row.setAttribute('aria-current', String(profile === selected));
+                row.title = isActive ? profile + ' (active)' : profile;
+                row.hidden = !profile.toLowerCase().includes(filter);
+                matches += row.hidden ? 0 : 1;
+                setText(time, left === undefined ? '' : left <= 0 ? 'Expired' : formatDuration(left));
+            }
+            byId('filterRow').hidden = !canFilter;
+            byId('noMatch').hidden = matches > 0 || state.profiles.length === 0;
+        }
+
+        function createProperty(profile, key, value, isSecret) {
+            const row = document.createElement('div');
+            const term = document.createElement('dt');
+            const detail = document.createElement('dd');
+            row.className = 'property';
+            term.textContent = key;
+            detail.textContent = value;
+            row.append(term, detail);
+            if (isSecret) {
+                const toggle = document.createElement('button');
+                const setRevealed = (secret) => {
+                    const revealed = secret !== undefined;
+                    detail.textContent = revealed ? secret : value;
+                    toggle.textContent = revealed ? 'Hide' : 'Reveal';
+                    toggle.setAttribute('aria-label', toggle.textContent + ' ' + key);
+                };
+                toggle.type = 'button';
+                toggle.className = 'link';
+                toggle.addEventListener('click', () => {
+                    if (toggle.textContent === 'Hide') {
+                        setRevealed(undefined);
+                    } else {
+                        post('revealSecret', { profile, key });
+                    }
+                });
+                setRevealed(undefined);
+                secrets.set(key, { profile, setRevealed });
+                row.append(toggle);
+            }
+            return row;
+        }
+
+        function renderProperties(selected) {
+            // The data of a newly selected profile arrives with the next state
+            const loaded = state.detailsProfile === selected;
+            const key = loaded ? JSON.stringify([selected, state.profileData]) : undefined;
+            const entries = loaded ? Object.entries(state.profileData) : [];
+            byId('noProperties').hidden = !loaded || entries.length > 0;
+            if (key !== undefined && key === propertiesKey) {
                 return;
             }
-
-            statusText.className = 'status ok';
-            statusText.textContent = 'Token expires in ' + expireTime + ' (' + tokenExpiration + ').';
+            propertiesKey = key;
+            secrets = new Map();
+            properties.replaceChildren(...entries.map(([name, value]) =>
+                createProperty(selected, name, value, state.secretKeys.includes(name))));
         }
 
-        function addSecret(cell, profile, key, maskedValue) {
-            const text = document.createElement('span');
-            const link = document.createElement('a');
-            text.textContent = maskedValue + ' ';
-            link.href = '#';
-            link.textContent = 'Reveal';
-            link.addEventListener('click', (event) => {
-                event.preventDefault();
-                if (link.textContent === 'Hide') {
-                    text.textContent = maskedValue + ' ';
-                    link.textContent = 'Reveal';
-                } else {
-                    post('revealSecret', { profile, key });
-                }
-            });
-            cell.append(text, link);
-            secretCells[key] = { profile, text, link };
-        }
+        function renderActions(selected) {
+            const isActive = selected === state.activeProfile;
+            const savedCommand = state.loginCommandByProfile[selected] || '';
+            const command = drafts.has(selected) ? drafts.get(selected) : savedCommand;
+            const isUnsaved = command.trim() !== savedCommand;
 
-        function showSecret(message) {
-            const cell = secretCells[message.key];
-            if (cell && cell.profile === message.profile) {
-                cell.text.textContent = message.value + ' ';
-                cell.link.textContent = 'Hide';
+            for (const [name, { button, label, busyLabel }] of Object.entries(slowActions)) {
+                setText(button, busy.has(name) ? busyLabel : label);
+                button.disabled = busy.has(name);
             }
+
+            // Login, connection test and copy always use the active profile
+            setActiveBtn.hidden = isActive;
+            runLoginBtn.hidden = !isActive;
+            testConnectionBtn.hidden = !isActive;
+
+            const left = millisecondsLeft(selected);
+            const needsLogin = !state.hasCredentials || (left !== undefined && left < WARN_BELOW_MS);
+            runLoginBtn.secondary = !needsLogin;
+            runLoginBtn.disabled = !savedCommand || isUnsaved;
+            runLoginBtn.title = isUnsaved
+                ? 'Save the login command first'
+                : savedCommand || 'Add a login command first';
+
+            if (loginCommandInput.value !== command) {
+                loginCommandInput.value = command;
+            }
+            loginCommandInput.placeholder = 'Example: aws sso login --profile ' + (/\\s/.test(selected) ? '"' + selected + '"' : selected);
+            saveLoginBtn.disabled = !isUnsaved;
+            autoLoginCheckbox.checked = state.autoLoginEnabled;
+
+            copyToDefaultBtn.hidden = !isActive;
+            copyToDefaultBtn.disabled = busy.has('copyToDefault') || state.copyToDefaultBlocker !== '';
+            copyToDefaultCheckbox.checked = state.copyToDefaultEnabled;
+            setText(byId('copyToDefaultHint'), !isActive
+                ? 'Set this profile as active to copy it.'
+                : state.copyToDefaultBlocker || 'Replaces the credentials of the default profile with those of ' + selected + '.');
         }
 
-        function renderDetails(state, selectedProfile) {
-            const selectedData = state.detailsProfile === selectedProfile ? state.profileData : {};
-            const entries = Object.entries(selectedData);
-            if (entries.length === 0) {
-                profileDetailsBody.innerHTML = '<tr><td class="empty" colspan="2">No profile data available.</td></tr>';
+        function render() {
+            if (!state) {
                 return;
             }
-
-            profileDetailsBody.innerHTML = '';
-            secretCells = {};
-            for (const [key, value] of entries) {
-                const row = document.createElement('tr');
-                const keyCell = document.createElement('th');
-                const valueCell = document.createElement('td');
-                keyCell.textContent = key;
-                if (state.secretKeys.includes(key)) {
-                    addSecret(valueCell, selectedProfile, key, value);
-                } else {
-                    valueCell.textContent = value;
-                }
-                row.appendChild(keyCell);
-                row.appendChild(valueCell);
-                profileDetailsBody.appendChild(row);
-            }
-        }
-
-        function render(state) {
-            currentState = state;
             if (pendingProfile === state.activeProfile) {
                 pendingProfile = undefined;
             }
-            const selectedProfile = getSelectedProfile(state);
-            renderProfileOptions(state);
-            renderStatus(state, selectedProfile);
-            renderDetails(state, selectedProfile);
-            autoLoginCheckbox.checked = state.autoLoginEnabled;
-            // keep unsaved typing unless another profile is selected
-            if (!loginInputDirty || loginInputProfile !== selectedProfile) {
-                loginCommandInput.value = (state.loginCommandByProfile && state.loginCommandByProfile[selectedProfile]) || '';
-                loginInputProfile = selectedProfile;
-                loginInputDirty = false;
-            }
-            credentialsPath.textContent = state.credentialsFilePath;
-            credentialsPath.title = state.credentialsFilePath;
-            configPath.textContent = state.configFilePath;
-            configPath.title = state.configFilePath;
+            const selected = selectedProfile();
+            const isEmpty = state.profiles.length === 0;
+
+            byId('empty').hidden = !isEmpty;
+            byId('details').hidden = isEmpty;
+            byId('credentialsFile').title = state.credentialsFilePath;
+            byId('configFile').title = state.configFilePath;
+            byId('exportLoginCommands').disabled = !state.hasLoginCommands;
+            setText(byId('credentialsPath'), state.credentialsFilePath);
+            setText(byId('configPath'), state.configFilePath);
+            setText(byId('emptyStatus'), state.hasCredentials
+                ? 'AWS credentials are available from another source, such as environment variables.'
+                : 'No AWS credentials are available.');
+
+            const status = getStatus(selected);
+            setText(byId('profileName'), selected);
+            setText(statusText, status.text);
+            statusText.className = 'status ' + status.level;
+
+            renderList(selected);
+            renderActions(selected);
+            renderProperties(selected);
         }
 
-        profileSelect.addEventListener('change', () => {
-            pendingProfile = profileSelect.value;
-            post('selectProfile', { profile: pendingProfile });
-            updateSetActiveButtonState();
-            if (currentState) {
-                render(currentState);
-            }
-        });
+        function saveLoginCommand() {
+            const profile = selectedProfile();
+            const value = (loginCommandInput.value || '').trim();
+            drafts.delete(profile);
+            state.loginCommandByProfile[profile] = value;
+            post('setLoginCommand', { value, profile });
+            render();
+        }
 
-        setActiveBtn.addEventListener('click', () => {
-            const selectedProfile = pendingProfile || profileSelect.value;
-            if (!selectedProfile || !currentState || selectedProfile === currentState.activeProfile) {
-                updateSetActiveButtonState();
+        profileList.addEventListener('keydown', (event) => {
+            const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+            if (!step) {
                 return;
             }
-
-            setActionsDisabled(true);
-            post('setActiveProfile', { profile: selectedProfile });
-            setActionsDisabled(false);
-        });
-
-        refreshBtn.addEventListener('click', async () => {
-            setActionsDisabled(true);
-            post('refreshCredentials');
-            setActionsDisabled(false);
-        });
-
-        credentialsPath.addEventListener('click', (event) => {
             event.preventDefault();
-            post('openCredentialsFile');
+            const visible = [...rows.values()].map(({ row }) => row).filter((row) => !row.hidden);
+            visible[visible.indexOf(document.activeElement) + step]?.focus();
         });
 
-        configPath.addEventListener('click', (event) => {
-            event.preventDefault();
-            post('openConfigFile');
-        });
-
-        testConnectionBtn.addEventListener('click', () => {
-            post('testConnection');
-        });
-
-        runLoginBtn.addEventListener('click', () => {
-            post('runLoginCommand');
-        });
+        filterInput.addEventListener('input', render);
+        refreshBtn.addEventListener('click', () => startSlowAction('refreshCredentials'));
+        testConnectionBtn.addEventListener('click', () => startSlowAction('testConnection'));
+        setActiveBtn.addEventListener('click', () => startSlowAction('setActiveProfile', { profile: selectedProfile() }));
+        runLoginBtn.addEventListener('click', () => post('runLoginCommand'));
+        byId('credentialsFile').addEventListener('click', () => post('openCredentialsFile'));
+        byId('configFile').addEventListener('click', () => post('openConfigFile'));
+        byId('exportLoginCommands').addEventListener('click', () => post('exportLoginCommands'));
+        byId('importLoginCommands').addEventListener('click', () => post('importLoginCommands'));
 
         autoLoginCheckbox.addEventListener('change', () => {
+            state.autoLoginEnabled = autoLoginCheckbox.checked;
             post('setAutoLoginEnabled', { value: autoLoginCheckbox.checked });
         });
 
-        loginCommandInput.addEventListener('input', () => {
-            loginInputDirty = true;
+        copyToDefaultBtn.addEventListener('click', () => startSlowAction('copyToDefault'));
+        copyToDefaultCheckbox.addEventListener('change', () => {
+            state.copyToDefaultEnabled = copyToDefaultCheckbox.checked;
+            post('setCopyToDefaultEnabled', { value: copyToDefaultCheckbox.checked });
         });
 
-        saveLoginBtn.addEventListener('click', () => {
-            const selectedProfile = currentState ? getSelectedProfile(currentState) : undefined;
-            post('setLoginCommand', { value: loginCommandInput.value || '', profile: selectedProfile });
-            loginInputDirty = false;
+        loginCommandInput.addEventListener('input', () => {
+            drafts.set(selectedProfile(), loginCommandInput.value || '');
+            render();
         });
+        loginCommandInput.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter' && !saveLoginBtn.disabled) {
+                saveLoginCommand();
+            }
+        });
+        saveLoginBtn.addEventListener('click', saveLoginCommand);
 
         window.addEventListener('message', (event) => {
             const message = event.data;
-            if (message.type === 'secret') {
-                showSecret(message);
-            } else if (message.type === 'state') {
-                // State arrives every second. Rebuild the page only when it really changed,
-                // otherwise just update the countdown.
-                const stateKey = JSON.stringify({ ...message.data, expireTime: undefined });
-                if (stateKey !== lastStateKey) {
-                    lastStateKey = stateKey;
-                    render(message.data);
-                } else {
-                    currentState = message.data;
-                    renderStatus(currentState, getSelectedProfile(currentState));
-                    updateSetActiveButtonState();
+            if (message.type === 'state') {
+                // Arrives every second, which also keeps the countdowns running
+                state = message.data;
+                render();
+            } else if (message.type === 'secret') {
+                const secret = secrets.get(message.key);
+                if (secret && secret.profile === message.profile) {
+                    secret.setRevealed(message.value);
                 }
+            } else if (message.type === 'done' && busy.delete(message.command)) {
+                render();
             }
         });
 
-        if (!currentState) {
-            post('ready');
-        }
+        post('ready');
     </script>
 </body>
 </html>`;

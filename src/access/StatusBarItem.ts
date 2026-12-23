@@ -7,6 +7,9 @@ import { existsSync } from 'fs';
 import { ProfileWebview } from './ProfileWebview';
 import { MaskProfileData } from './Secrets';
 import { AddCloseCommand } from './Shell';
+import { GetExportFileName, ParseLoginCommands, SerializeLoginCommands } from './LoginCommands';
+import { homedir } from 'os';
+import { join } from 'path';
 
 export class StatusBarItem {
 
@@ -289,41 +292,78 @@ export class StatusBarItem {
         }
     }
 
+    /** Copies the active profile to default, if automatic copy is enabled */
     public async SetDefaultCredentials(){
-        if(!this.IsCopyCredentialsToDefaultProfile)
+        if(!this.IsCopyCredentialsToDefaultProfile || this.CopyToDefaultBlocker)
         {
             return;
         }
 
-        ui.logToOutput('StatusBarItem.SetDefaultCredentials Started');
-        
-        //active profile is default so no need to update
-        if (this.ActiveProfile === "default")
-        {
-            return;
-        }
+        await this.WriteDefaultCredentials();
+    }
 
-        if(this.IniData)
+    /** Why the active profile can not be copied to the default profile, undefined if it can be */
+    public get CopyToDefaultBlocker():string | undefined
+    {
+        if(this.ActiveProfile === "default")
         {
-            if(this.IniData[this.ActiveProfile] && this.IniData["default"])
+            return "The active profile is already the default profile.";
+        }
+        if(!this.HasDefaultProfile)
+        {
+            return "There is no default profile to copy to.";
+        }
+        if(!this.GetCredentialValue(this.ActiveProfile, "aws_access_key_id") || !this.GetCredentialValue(this.ActiveProfile, "aws_secret_access_key"))
+        {
+            //sso, role etc. profiles
+            return "Profile " + this.ActiveProfile + " has no access keys to copy.";
+        }
+        return undefined;
+    }
+
+    /** Copies the active profile to default once, even if automatic copy is disabled */
+    public async CopyActiveProfileToDefault()
+    {
+        ui.logToOutput('StatusBarItem.CopyActiveProfileToDefault Started');
+        const profile = this.ActiveProfile;
+        try
+        {
+            //the files may have changed since they were loaded, do not copy old credentials
+            await this.GetCredentials();
+            if(this.ActiveProfile !== profile)
             {
-                var aws_access_key_id = this.GetCredentialValue(this.ActiveProfile, "aws_access_key_id");
-                var aws_secret_access_key = this.GetCredentialValue(this.ActiveProfile, "aws_secret_access_key");
-                var aws_session_token = this.GetCredentialValue(this.ActiveProfile, "aws_session_token");
-                var aws_security_token = this.GetCredentialValue(this.ActiveProfile, "aws_security_token");
-                var token_expiration = this.GetCredentialValue(this.ActiveProfile, "token_expiration"); 
-                
-                if(!aws_access_key_id || !aws_secret_access_key)
-                {
-                    //sso, role etc. profiles have no keys to copy
-                    return;
-                }
+                ui.showWarningMessage("Profile " + profile + " NOT Found");
+                return;
+            }
+            if(this.CopyToDefaultBlocker)
+            {
+                ui.showWarningMessage(this.CopyToDefaultBlocker);
+                return;
+            }
 
-                await api.SetCredentials('default', aws_access_key_id, aws_secret_access_key, aws_session_token, aws_security_token, token_expiration);
-                ui.logToOutput('StatusBarItem.SetDefaultCredentials Credentials copied to defauld profile');
-            }            
+            await this.WriteDefaultCredentials();
+            await this.GetCredentials();
+            ui.showInfoMessage("Credentials of " + profile + " are copied to the default profile");
         }
+        catch(error: any)
+        {
+            ui.showErrorMessage("Copy to default profile failed", error);
+            ui.logToOutput('StatusBarItem.CopyActiveProfileToDefault Error !!!', error);
+        }
+    }
 
+    private async WriteDefaultCredentials()
+    {
+        const value = (name:string) => this.GetCredentialValue(this.ActiveProfile, name);
+        await api.SetCredentials(
+            'default',
+            value("aws_access_key_id")!,
+            value("aws_secret_access_key")!,
+            value("aws_session_token"),
+            value("aws_security_token"),
+            value("token_expiration"),
+        );
+        ui.logToOutput('StatusBarItem.WriteDefaultCredentials Credentials copied to default profile');
     }
 
     public GetCredentialValue(profileName:string, credentialName:string):string|undefined{
@@ -359,6 +399,108 @@ export class StatusBarItem {
         }
         this.SaveState();
         this.RefreshText();
+    }
+
+    public get HasLoginCommands():boolean
+    {
+        return Object.values(this.AwsLoginShellCommandList).some(command => command);
+    }
+
+    /** Saves the login commands of all profiles to a JSON file */
+    public async ExportLoginCommands()
+    {
+        ui.logToOutput('StatusBarItem.ExportLoginCommands Started');
+        if(!this.HasLoginCommands)
+        {
+            ui.showWarningMessage("No login commands to export");
+            return;
+        }
+
+        try
+        {
+            const file = await vscode.window.showSaveDialog({
+                title: 'Export Login Commands',
+                defaultUri: vscode.Uri.file(join(homedir(), GetExportFileName(new Date()))),
+                filters: { 'JSON': ['json'] },
+            });
+            if(!file)
+            {
+                return; //cancelled
+            }
+
+            await vscode.workspace.fs.writeFile(file, Buffer.from(SerializeLoginCommands(this.AwsLoginShellCommandList), 'utf8'));
+            ui.showInfoMessage("Login commands are exported to " + file.fsPath);
+        }
+        catch(error: any)
+        {
+            ui.showErrorMessage("Export of login commands failed", error);
+            ui.logToOutput('StatusBarItem.ExportLoginCommands Error !!!', error);
+        }
+    }
+
+    /**
+     * Adds the login commands of a JSON file. Commands of profiles that are not in the file are kept.
+     * The commands may run automatically later, so they are shown to be confirmed first.
+     */
+    public async ImportLoginCommands()
+    {
+        ui.logToOutput('StatusBarItem.ImportLoginCommands Started');
+        try
+        {
+            const files = await vscode.window.showOpenDialog({
+                title: 'Import Login Commands',
+                defaultUri: vscode.Uri.file(homedir()),
+                canSelectMany: false,
+                filters: { 'JSON': ['json'] },
+            });
+            if(!files || files.length === 0)
+            {
+                return; //cancelled
+            }
+
+            const imported = ParseLoginCommands(Buffer.from(await vscode.workspace.fs.readFile(files[0])).toString('utf8'));
+            const changes = Object.entries(imported).filter(([profile, command]) => this.GetAwsLoginCommand(profile) !== command);
+            if(changes.length === 0)
+            {
+                ui.showInfoMessage("Nothing to import, the login commands are the same");
+                return;
+            }
+
+            const replaced = changes.filter(([profile]) => this.GetAwsLoginCommand(profile)).length;
+            const maxShown = 10;
+            const detail = changes.slice(0, maxShown).map(([profile, command]) =>
+                profile + (this.GetAwsLoginCommand(profile) ? " (replaces the current command)" : "") + ":\n" + command);
+            if(changes.length > maxShown)
+            {
+                detail.push(`and ${changes.length - maxShown} more, open the file to see them`);
+            }
+            const answer = await vscode.window.showWarningMessage(
+                `Import ${changes.length} login command(s)? ${replaced} of them will replace a current command.`,
+                { modal: true, detail: "These commands run in your terminal, import them only if you trust the file.\n\n" + detail.join("\n\n") },
+                'Import',
+            );
+            if(answer !== 'Import')
+            {
+                return;
+            }
+
+            for(const [profile, command] of changes)
+            {
+                this.AwsLoginShellCommandList[profile] = command;
+            }
+            if(imported[this.ActiveProfile])
+            {
+                this.AwsLoginShellCommand = imported[this.ActiveProfile];
+            }
+            this.SaveState();
+            this.RefreshText();
+            ui.showInfoMessage(changes.length + " login command(s) imported");
+        }
+        catch(error: any)
+        {
+            ui.showErrorMessage("Import of login commands failed", error);
+            ui.logToOutput('StatusBarItem.ImportLoginCommands Error !!!', error);
+        }
     }
 
     public GetAwsLoginCommand(profile:string):string|undefined

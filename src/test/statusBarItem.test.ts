@@ -154,4 +154,30 @@ describe('commands', () => {
     await item.SetDefaultCredentials();
     assert.equal(readFileSync(credentialsPath, 'utf8'), withSso);
   });
+
+  it('copies to default on request while automatic copy is off, using the current file', async () => {
+    item.ActiveProfile = 'dev';
+    await refresh(profile('default') + profile('dev'));
+    assert.match(readFileSync(credentialsPath, 'utf8'), /KEY-default/);
+
+    writeAwsFiles(profile('default') + profile('dev').replace('KEY-dev', 'KEY-renewed'));
+    await item.CopyActiveProfileToDefault();
+    assert.match(readFileSync(credentialsPath, 'utf8'), /^\[default\]\naws_access_key_id = KEY-renewed\n/);
+    assert.equal(item.GetCredentialValue('default', 'aws_access_key_id'), 'KEY-renewed');
+    assert.equal(item.IsCopyCredentialsToDefaultProfile, false);
+  });
+
+  it('does not copy to default if it is active, missing or the profile has no keys', async () => {
+    for (const [active, content] of [
+      ['default', profile('default') + profile('dev')],
+      ['dev', profile('dev')],
+      ['sso', profile('default') + '[sso]\nsso_session = s\n'],
+      ['removed', profile('default') + profile('dev')],
+    ]) {
+      writeAwsFiles(content);
+      item.ActiveProfile = active;
+      await item.CopyActiveProfileToDefault();
+      assert.equal(readFileSync(credentialsPath, 'utf8'), content, active);
+    }
+  });
 });
