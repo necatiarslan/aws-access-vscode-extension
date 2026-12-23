@@ -79,9 +79,9 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "pretest": "npm run compile && npm run lint",
+    "pretest": "npm run compile && npm run lint && tsc -p tsconfig.test.json",
     "lint": "eslint src --ext ts",
-    "test": "node ./out/test/runTest.js"
+    "test": "node --test \"out-test/test/*.test.js\""
   },
   "depcheck": {
     "ignores": [
@@ -93,10 +93,7 @@
     "@types/vscode": "^1.103.0",
     "@typescript-eslint/eslint-plugin": "^8.77.0",
     "@typescript-eslint/parser": "^8.77.0",
-    "@vscode/test-electron": "^2.5.2",
     "eslint": "^10.17.0",
-    "glob": "^13.0.6",
-    "mocha": "^11.7.6",
     "typescript": "^6.0.3"
   },
   "dependencies": {
