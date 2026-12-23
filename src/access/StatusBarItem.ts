@@ -24,7 +24,8 @@ export class StatusBarItem {
     public AwsLoginShellCommandList:{[key:string]:string|undefined;} = {};
     public Timer: NodeJS.Timeout | undefined;
 
-    public IsAwsLoginCommandExecuted:boolean = false;
+    public AutoLoginHandledExpiration:string | undefined;
+    private RefreshTimeout: NodeJS.Timeout | undefined;
     public IsAutoLoginPaused:boolean = false;
     public IsMeWhoRefreshedTheCredentials:boolean = false;
     public IsCopyCredentialsToDefaultProfile:boolean = false;
@@ -65,6 +66,7 @@ export class StatusBarItem {
 
     public StartTimer()
     {
+        this.StopTimer();
         this.Timer = setInterval(StatusBarItem.OnTimerTicked, 1 * 1000);
     }
 
@@ -135,7 +137,7 @@ export class StatusBarItem {
     {
         if(this.HasIniCredentials)
         {
-            api.TestAwsConnection();
+            await api.TestAwsConnection();
         }
         else
         {
@@ -218,27 +220,23 @@ export class StatusBarItem {
     public async GetCredentials(){
         ui.logToOutput('StatusBarItem.GetDefaultCredentials Started');
 
-        let iniCredentials = await api.GetIniCredentials();
+        // Load the profiles first, so they can be selected even if the active one has no usable credentials
+        const profileData = await api.GetIniProfileData();
+        this.IniData = Object.keys(profileData).length > 0 ? profileData : undefined;
+
+        if(!this.Profiles.includes(this.ActiveProfile) && this.Profiles.length > 0)
+        {
+            this.ActiveProfile = this.Profiles[0];
+            this.AwsLoginShellCommand = this.GetAwsLoginCommand(this.ActiveProfile);
+            this.SaveState();
+        }
+
+        const iniCredentials = await api.GetIniCredentials(this.ActiveProfile);
         if (iniCredentials){ 
             this.HasCredentials = true;
-            let profileData = await api.GetIniProfileData();
             try
             {
-                ui.logToOutput('StatusBarItem.GetCredentials IniData Found');
-                this.IniData = profileData;
-
-                if(!this.Profiles.includes(this.ActiveProfile) && this.Profiles.length > 0)
-                {
-                    this.ActiveProfile = this.Profiles[0];
-                    this.SaveState();
-                }
-
-                if(this.HasExpiration)
-                {
-                    this.StartTimer();
-                }
-                this.SetDefaultCredentials();
-
+                await this.SetDefaultCredentials();
             }
             catch(error)
             {
@@ -246,17 +244,23 @@ export class StatusBarItem {
             }            
         }
         else{
-            let credentials = await api.GetCredentials();
-            if (credentials){ 
-                this.HasCredentials = true;
-            }
+            this.HasCredentials = await api.GetCredentials() !== undefined;
+        }
+
+        if(iniCredentials && this.HasExpiration)
+        {
+            this.StartTimer();
+        }
+        else
+        {
+            this.StopTimer();
         }
 
         this.RefreshText();
  
     }
 
-    public SetDefaultCredentials(){
+    public async SetDefaultCredentials(){
         if(!this.IsCopyCredentialsToDefaultProfile)
         {
             return;
@@ -280,7 +284,13 @@ export class StatusBarItem {
                 var aws_security_token = this.GetCredentialValue(this.ActiveProfile, "aws_security_token");
                 var token_expiration = this.GetCredentialValue(this.ActiveProfile, "token_expiration"); 
                 
-                api.SetCredentials('default', aws_access_key_id, aws_secret_access_key, aws_session_token, aws_security_token, token_expiration);
+                if(!aws_access_key_id || !aws_secret_access_key)
+                {
+                    //sso, role etc. profiles have no keys to copy
+                    return;
+                }
+
+                await api.SetCredentials('default', aws_access_key_id, aws_secret_access_key, aws_session_token, aws_security_token, token_expiration);
                 ui.logToOutput('StatusBarItem.SetDefaultCredentials Credentials copied to defauld profile');
             }            
         }
@@ -395,10 +405,9 @@ export class StatusBarItem {
         
         if(this.AwsLoginShellCommand)
         {
-            if(this.IsAutoLoginPaused)
+            if(this.IsExpired)
             {
-                setTimeout(this.GetCredentials, 60000);
-                return;
+                this.AutoLoginHandledExpiration = this.ExpirationKey;
             }
 
             const terminal = vscode.window.createTerminal("Aws Login");
@@ -449,6 +458,40 @@ export class StatusBarItem {
         {
             ui.showWarningMessage("Set a Aws Login Shell Command To Run");
             StatusBarItem.OpenCommandPalette();
+        }
+    }
+
+    private get ExpirationKey():string
+    {
+        return this.ActiveProfile + "|" + this.ExpirationDateString;
+    }
+
+    /**
+     * Called when the active profile is found expired. Runs the login command at most once per
+     * expiration. If this window should not renew, waits for the credentials to be renewed elsewhere.
+     */
+    private OnExpired()
+    {
+        if(!this.AwsLoginShellCommand)
+        {
+            return;
+        }
+
+        if(this.IsMeWhoRefreshedTheCredentials && !this.IsAutoLoginPaused)
+        {
+            if(this.AutoLoginHandledExpiration !== this.ExpirationKey)
+            {
+                this.RunLoginCommand();
+            }
+            return;
+        }
+
+        if(!this.RefreshTimeout)
+        {
+            this.RefreshTimeout = setTimeout(() => {
+                this.RefreshTimeout = undefined;
+                this.GetCredentials();
+            }, 60000);
         }
     }
 
@@ -547,7 +590,7 @@ export class StatusBarItem {
                 StatusBarItem.Current.Text = "$(cloud) Expired";
 
                 StatusBarItem.Current.StopTimer();
-                StatusBarItem.Current.IsAwsLoginCommandExecuted =false;
+                StatusBarItem.Current.OnExpired();
 
                 if(StatusBarItem.Current.AwsLoginShellCommand)
                 {
@@ -571,26 +614,10 @@ export class StatusBarItem {
                     StatusBarItem.Current.Text += "(P)";
                 }
 
-                if(StatusBarItem.Current.ExpirationDateString && !StatusBarItem.Current.IsAwsLoginCommandExecuted )
+                if(StatusBarItem.Current.ExpirationDateString)
                 {
                     let expireDate = new Date(StatusBarItem.Current.ExpirationDateString);
-                    let now = new Date();
-
                     StatusBarItem.Current.ToolTip += "\nExpire Time:" + expireDate.toLocaleDateString() + " - " + expireDate.toLocaleTimeString();
-
-                    if(ui.getSeconds(now, expireDate) === 0 && StatusBarItem.Current.AwsLoginShellCommand)
-                    {
-                        if(StatusBarItem.Current.IsMeWhoRefreshedTheCredentials === true)
-                        {
-                            StatusBarItem.Current.RunLoginCommand();
-                            StatusBarItem.Current.IsAwsLoginCommandExecuted = true;
-                        }
-                        else
-                        {
-                            setTimeout(StatusBarItem.Current.GetCredentials, 60000);
-                        }
-                        
-                    }
                 }
             }
 
