@@ -43,50 +43,53 @@ function activate(context) {
     ui.logToOutput('Aws Access is now active!');
     const profileWebview = ProfileWebview_1.ProfileWebview.Create(context);
     new StatusBar.StatusBarItem(context);
-    vscode.commands.registerCommand(ProfileWebview_1.ProfileWebview.OpenCommand, () => {
+    context.subscriptions.push(vscode.commands.registerCommand(ProfileWebview_1.ProfileWebview.OpenCommand, () => {
         profileWebview.Open();
-    });
-    vscode.commands.registerCommand('aws-access-vscode-extension.RefreshCredentials', () => {
+    }));
+    context.subscriptions.push(vscode.commands.registerCommand('aws-access-vscode-extension.RefreshCredentials', () => {
         StatusBar.StatusBarItem.Current.GetCredentials();
-    });
-    vscode.commands.registerCommand('aws-access-vscode-extension.SetAwsLoginCommand', () => {
+    }));
+    context.subscriptions.push(vscode.commands.registerCommand('aws-access-vscode-extension.SetAwsLoginCommand', () => {
         StatusBar.StatusBarItem.Current.SetAwsLoginCommand();
-    });
-    vscode.commands.registerCommand('aws-access-vscode-extension.ListAwsProfiles', () => {
+    }));
+    context.subscriptions.push(vscode.commands.registerCommand('aws-access-vscode-extension.ListAwsProfiles', () => {
         StatusBar.StatusBarItem.Current.ListAwsProfiles();
-    });
-    vscode.commands.registerCommand('aws-access-vscode-extension.RunLoginCommand', () => {
+    }));
+    context.subscriptions.push(vscode.commands.registerCommand('aws-access-vscode-extension.RunLoginCommand', () => {
         StatusBar.StatusBarItem.Current.RunLoginCommand();
-    });
-    vscode.commands.registerCommand('aws-access-vscode-extension.PauseAutoLogin', () => {
+    }));
+    context.subscriptions.push(vscode.commands.registerCommand('aws-access-vscode-extension.PauseAutoLogin', () => {
         StatusBar.StatusBarItem.Current.PauseAutoLogin();
-    });
-    vscode.commands.registerCommand('aws-access-vscode-extension.SetActiveProfile', () => {
+    }));
+    context.subscriptions.push(vscode.commands.registerCommand('aws-access-vscode-extension.SetActiveProfile', () => {
         StatusBar.StatusBarItem.Current.SetActiveProfile();
-    });
-    vscode.commands.registerCommand('aws-access-vscode-extension.ShowActiveCredentials', () => {
+    }));
+    context.subscriptions.push(vscode.commands.registerCommand('aws-access-vscode-extension.ShowActiveCredentials', () => {
         StatusBar.StatusBarItem.Current.ShowActiveCredentials();
-    });
-    vscode.commands.registerCommand('aws-access-vscode-extension.ShowDefaultCredentials', () => {
+    }));
+    context.subscriptions.push(vscode.commands.registerCommand('aws-access-vscode-extension.ShowDefaultCredentials', () => {
         StatusBar.StatusBarItem.Current.ShowDefaultCredentials();
-    });
-    vscode.commands.registerCommand('aws-access-vscode-extension.OpenCredentialsFile', () => {
+    }));
+    context.subscriptions.push(vscode.commands.registerCommand('aws-access-vscode-extension.OpenCredentialsFile', () => {
         StatusBar.StatusBarItem.Current.OpenCredentialsFile();
-    });
-    vscode.commands.registerCommand('aws-access-vscode-extension.OpenConfigFile', () => {
+    }));
+    context.subscriptions.push(vscode.commands.registerCommand('aws-access-vscode-extension.OpenConfigFile', () => {
         StatusBar.StatusBarItem.Current.OpenConfigFile();
-    });
-    vscode.commands.registerCommand('aws-access-vscode-extension.TestAwsConnectivity', () => {
+    }));
+    context.subscriptions.push(vscode.commands.registerCommand('aws-access-vscode-extension.TestAwsConnectivity', () => {
         StatusBar.StatusBarItem.Current.TestAwsConnectivity();
-    });
-    vscode.commands.registerCommand('aws-access-vscode-extension.CopyCredentialsToDefaultProfile', () => {
+    }));
+    context.subscriptions.push(vscode.commands.registerCommand('aws-access-vscode-extension.CopyCredentialsToDefaultProfile', () => {
         StatusBar.StatusBarItem.Current.CopyCredentialsToDefaultProfile();
-    });
-    vscode.window.onDidCloseTerminal((terminal) => {
+    }));
+    context.subscriptions.push(vscode.window.onDidCloseTerminal((terminal) => {
         StatusBar.StatusBarItem.Current.onDidCloseTerminal(terminal);
-    });
+    }));
 }
 function deactivate() {
     ui.logToOutput('Aws Access is now de-active!');
+    StatusBar.StatusBarItem.Current?.Dispose();
+    ProfileWebview_1.ProfileWebview.GetCurrent()?.Dispose();
+    ui.dispose();
 }
 //# sourceMappingURL=extension.js.map

@@ -2,8 +2,8 @@ import * as vscode from 'vscode';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-var outputChannel: vscode.OutputChannel;
-var logsOutputChannel: vscode.OutputChannel;
+var outputChannel: vscode.OutputChannel | undefined;
+var logsOutputChannel: vscode.OutputChannel | undefined;
 
 var NEW_LINE:string = "\n\n";
 
@@ -54,6 +54,11 @@ export function logToOutput(message: any, error?: Error): void {
       logsOutputChannel.appendLine(error.stack);
     }
   }
+}
+
+export function dispose(): void {
+  outputChannel?.dispose();
+  logsOutputChannel?.dispose();
 }
 
 export function showInfoMessage(message: string): void {

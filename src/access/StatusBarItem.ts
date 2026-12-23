@@ -5,6 +5,8 @@ import * as ui from './UI';
 import { ParsedIniData } from "@aws-sdk/types";
 import { existsSync } from 'fs';
 import { ProfileWebview } from './ProfileWebview';
+import { MaskProfileData } from './Secrets';
+import { AddCloseCommand } from './Shell';
 
 export class StatusBarItem {
 
@@ -26,6 +28,7 @@ export class StatusBarItem {
 
     public AutoLoginHandledExpiration:string | undefined;
     private RefreshTimeout: NodeJS.Timeout | undefined;
+    private IsDisposed:boolean = false;
     public IsAutoLoginPaused:boolean = false;
     public IsMeWhoRefreshedTheCredentials:boolean = false;
     public IsCopyCredentialsToDefaultProfile:boolean = false;
@@ -67,11 +70,23 @@ export class StatusBarItem {
     public StartTimer()
     {
         this.StopTimer();
+        if(this.IsDisposed)
+        {
+            return;
+        }
         this.Timer = setInterval(StatusBarItem.OnTimerTicked, 1 * 1000);
     }
 
     public StopTimer(){
         clearInterval(this.Timer);
+    }
+
+    public Dispose()
+    {
+        this.IsDisposed = true;
+        this.StopTimer();
+        clearTimeout(this.RefreshTimeout);
+        this.RefreshTimeout = undefined;
     }
 
     public get Profiles():string[]{
@@ -231,6 +246,8 @@ export class StatusBarItem {
             this.SaveState();
         }
 
+        this.ShareActiveProfile();
+
         const iniCredentials = await api.GetIniCredentials(this.ActiveProfile);
         if (iniCredentials){ 
             this.HasCredentials = true;
@@ -258,6 +275,18 @@ export class StatusBarItem {
 
         this.RefreshText();
  
+    }
+
+    /**
+     * Other extensions run in the same process, so they use the active profile through AWS_PROFILE.
+     * A profile that does not exist is not shared, since it would hide credentials in environment variables.
+     */
+    private ShareActiveProfile()
+    {
+        if(this.Profiles.includes(this.ActiveProfile))
+        {
+            process.env.AWS_PROFILE = this.ActiveProfile;
+        }
     }
 
     public async SetDefaultCredentials(){
@@ -311,21 +340,25 @@ export class StatusBarItem {
     public async SetAwsLoginCommand(){
         ui.logToOutput('StatusBarItem.SetAwsLoginCommand Started');
         
-        let shellCommand = await vscode.window.showInputBox({ placeHolder: 'Aws Login Shell Command' });
-        if(shellCommand)
+        const profile = this.ActiveProfile;
+        const input = await vscode.window.showInputBox({
+            prompt: 'Aws Login Shell Command for profile ' + profile + '. Leave empty to clear.',
+            placeHolder: 'Aws Login Shell Command',
+            value: this.GetAwsLoginCommand(profile),
+        });
+        if(input === undefined)
         {
-            if(shellCommand.length>0)
-            {
-                this.AwsLoginShellCommand = shellCommand;
-                this.AwsLoginShellCommandList[this.ActiveProfile] = shellCommand;
-            }
-            else
-            {
-                this.AwsLoginShellCommand = undefined;
-                this.AwsLoginShellCommandList[this.ActiveProfile] = undefined;
-            }
-            this.SaveState();
+            return; //cancelled
         }
+
+        const shellCommand = input.trim() || undefined;
+        this.AwsLoginShellCommandList[profile] = shellCommand;
+        if(profile === this.ActiveProfile)
+        {
+            this.AwsLoginShellCommand = shellCommand;
+        }
+        this.SaveState();
+        this.RefreshText();
     }
 
     public GetAwsLoginCommand(profile:string):string|undefined
@@ -364,7 +397,7 @@ export class StatusBarItem {
             //ui.showOutputMessage(this.Credentials);
             if(this.IniData)
             {
-                ui.showOutputMessage(this.IniData[this.ActiveProfile], "", false);
+                ui.showOutputMessage(MaskProfileData(this.IniData[this.ActiveProfile]), "", false);
             }
         }
         else
@@ -378,7 +411,7 @@ export class StatusBarItem {
         ui.logToOutput('StatusBarItem.ShowDefaultCredentials Started');
         if(this.IniData && this.HasDefaultProfile)
         {
-            ui.showOutputMessage(this.IniData["default"]);
+            ui.showOutputMessage(MaskProfileData(this.IniData["default"]));
         }
         else
         {
@@ -412,47 +445,8 @@ export class StatusBarItem {
 
             const terminal = vscode.window.createTerminal("Aws Login");
             terminal.show();
-            // const exitCommandBash = `
-            // echo "Terminal will close after all jobs finish...";
-            // while true; do
-            //     jobs_count=$(jobs -r | wc -l)
-            //     if [ "$jobs_count" -eq 0 ]; then
-            //         echo "No running jobs. Closing in 5 seconds..."
-            //         sleep 5
-            //         exit
-            //     else
-            //         echo "There are still $jobs_count running job(s). Waiting 5 seconds..."
-            //         sleep 5
-            //     fi
-            // done
-            // `;
-            // const exitCommandWindows = `
-            // Write-Output "Terminal will close after all jobs finish..."
-            // while ($true) {
-            //     $jobsCount = (Get-Job | Where-Object { $_.State -eq 'Running' }).Count
-            //     if ($jobsCount -eq 0) {
-            //         Write-Output "No running jobs. Closing in 5 seconds..."
-            //         Start-Sleep -Seconds 5
-            //         exit
-            //     }
-            //     else {
-            //         Write-Output "There are still $jobsCount running job(s). Waiting 5 seconds..."
-            //         Start-Sleep -Seconds 5
-            //     }
-            // }
-            // `;
-
-
-            let exitCommandBash = "echo 'Terminal Will Close In 5 Secs'; sleep 5; exit 0";
-            let exitCommandWindows = "Write-Output 'Terminal Will Close In 5 Secs'; Start-Sleep -Seconds 5; exit 0";
-            let exitCommand = exitCommandBash;
-            if(process.platform === "win32")
-            {
-                exitCommand = exitCommandWindows;
-            }
-            let commandToRun = this.AwsLoginShellCommand + "; " + exitCommand;
-            ui.logToOutput('StatusBarItem.AutoCallLoginCommand Executing Command=' + commandToRun);
-            terminal.sendText(commandToRun);
+            ui.logToOutput('StatusBarItem.RunLoginCommand Executing login command of profile ' + this.ActiveProfile);
+            terminal.sendText(AddCloseCommand(this.AwsLoginShellCommand, vscode.env.shell, process.platform));
         }
         else
         {
@@ -486,7 +480,7 @@ export class StatusBarItem {
             return;
         }
 
-        if(!this.RefreshTimeout)
+        if(!this.RefreshTimeout && !this.IsDisposed)
         {
             this.RefreshTimeout = setTimeout(() => {
                 this.RefreshTimeout = undefined;
@@ -685,6 +679,7 @@ export class StatusBarItem {
 		try {
 			let ActiveProfileTemp:string | undefined  = this.context.globalState.get('ActiveProfile');
 			if (ActiveProfileTemp) { this.ActiveProfile = ActiveProfileTemp; }
+			else if (process.env.AWS_PROFILE) { this.ActiveProfile = process.env.AWS_PROFILE; }
 
             let AwsLoginShellCommandTemp:string | undefined  = this.context.globalState.get('AwsLoginShellCommand');
 			if (AwsLoginShellCommandTemp) { this.AwsLoginShellCommand = AwsLoginShellCommandTemp; }
