@@ -1,3 +1,5 @@
+# Unreleased
+    - The login command waits until the shell has finished its startup files, such as .zshrc
 # v1.4.1
     - The profile list can be resized by dragging its edge
 # v1.4.0

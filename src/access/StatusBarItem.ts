@@ -7,6 +7,7 @@ import { existsSync } from 'fs';
 import { ProfileWebview } from './ProfileWebview';
 import { MaskProfileData } from './Secrets';
 import { AddCloseCommand } from './Shell';
+import { RunWhenReady } from './LoginTerminal';
 import { GetExportFileName, ParseLoginCommands, SerializeLoginCommands } from './LoginCommands';
 import { homedir } from 'os';
 import { join } from 'path';
@@ -31,6 +32,7 @@ export class StatusBarItem {
 
     public AutoLoginHandledExpiration:string | undefined;
     private RefreshTimeout: NodeJS.Timeout | undefined;
+    private PendingLogins: vscode.Disposable[] = [];
     private IsDisposed:boolean = false;
     public IsAutoLoginPaused:boolean = false;
     public IsMeWhoRefreshedTheCredentials:boolean = false;
@@ -90,6 +92,7 @@ export class StatusBarItem {
         this.StopTimer();
         clearTimeout(this.RefreshTimeout);
         this.RefreshTimeout = undefined;
+        this.PendingLogins.splice(0).forEach(login => login.dispose());
     }
 
     public get Profiles():string[]{
@@ -588,7 +591,8 @@ export class StatusBarItem {
             const terminal = vscode.window.createTerminal("Aws Login");
             terminal.show();
             ui.logToOutput('StatusBarItem.RunLoginCommand Executing login command of profile ' + this.ActiveProfile);
-            terminal.sendText(AddCloseCommand(this.AwsLoginShellCommand, vscode.env.shell, process.platform));
+            const command = AddCloseCommand(this.AwsLoginShellCommand, vscode.env.shell, process.platform);
+            this.PendingLogins.push(RunWhenReady(terminal, command, vscode.env.shell));
         }
         else
         {

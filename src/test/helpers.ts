@@ -16,6 +16,39 @@ export const calls = {
   warningDetail: '',
 };
 
+type Listener = (event: any) => void;
+
+function eventStub() {
+  const listeners = new Set<Listener>();
+  return {
+    listeners,
+    fire: (event: unknown) => [...listeners].forEach(listener => listener(event)),
+    subscribe: (listener: Listener) => {
+      listeners.add(listener);
+      return { dispose: () => { listeners.delete(listener); } };
+    },
+  };
+}
+
+export const shellIntegrationChanged = eventStub();
+export const terminalClosed = eventStub();
+
+const shellIntegration = { executeCommand: (text: string) => { calls.terminal.push(text); } };
+
+/** A terminal whose shell is ready at once, unless told otherwise */
+export function createTerminal(isReady = true) {
+  return {
+    show() {},
+    sendText: (text: string) => { calls.terminal.push('sendText: ' + text); },
+    shellIntegration: isReady ? shellIntegration : undefined,
+  };
+}
+
+/** Does what VS Code does when the shell has finished its startup files */
+export function makeReady(terminal: unknown) {
+  shellIntegrationChanged.fire({ terminal, shellIntegration });
+}
+
 const file = (fsPath: string) => ({ fsPath });
 
 const statusBarItem = () => ({ show() {}, hide() {}, dispose() {} });
@@ -27,7 +60,9 @@ const vscodeStub = {
       clear() {}, show() {}, dispose() {},
     }),
     createStatusBarItem: statusBarItem,
-    createTerminal: () => ({ show() {}, sendText: (text: string) => { calls.terminal.push(text); } }),
+    createTerminal: () => createTerminal(),
+    onDidChangeTerminalShellIntegration: shellIntegrationChanged.subscribe,
+    onDidCloseTerminal: terminalClosed.subscribe,
     showInputBox: async () => calls.inputAnswer,
     showInformationMessage: (message: string) => { calls.info.push(message); },
     showWarningMessage: async (message: string, options?: { detail: string }) => {
@@ -39,6 +74,7 @@ const vscodeStub = {
     showErrorMessage: (message: string) => { calls.error.push(message); },
   },
   workspace: {
+    getConfiguration: () => ({ get: (_name: string, defaultValue: unknown) => defaultValue }),
     fs: {
       readFile: async (uri: { fsPath: string }) => readFileSync(uri.fsPath),
       writeFile: async (uri: { fsPath: string }, content: Uint8Array) => writeFileSync(uri.fsPath, content),
