@@ -1,3 +1,5 @@
+# v1.4.2
+    - Manual and automatic login wait for shell startup commands in files like .zshrc to finish
 # v1.4.1
     - The profile list can be resized by dragging its edge
 # v1.4.0

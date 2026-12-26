@@ -31,6 +31,7 @@ export class StatusBarItem {
 
     public AutoLoginHandledExpiration:string | undefined;
     private RefreshTimeout: NodeJS.Timeout | undefined;
+    private readonly PendingLogins = new Map<vscode.Terminal, () => void>();
     private IsDisposed:boolean = false;
     public IsAutoLoginPaused:boolean = false;
     public IsMeWhoRefreshedTheCredentials:boolean = false;
@@ -87,6 +88,10 @@ export class StatusBarItem {
     public Dispose()
     {
         this.IsDisposed = true;
+        for(const cancel of this.PendingLogins.values())
+        {
+            cancel();
+        }
         this.StopTimer();
         clearTimeout(this.RefreshTimeout);
         this.RefreshTimeout = undefined;
@@ -586,9 +591,51 @@ export class StatusBarItem {
             }
 
             const terminal = vscode.window.createTerminal("Aws Login");
+            const profile = this.ActiveProfile;
+            const command = AddCloseCommand(this.AwsLoginShellCommand, vscode.env.shell, process.platform);
             terminal.show();
-            ui.logToOutput('StatusBarItem.RunLoginCommand Executing login command of profile ' + this.ActiveProfile);
-            terminal.sendText(AddCloseCommand(this.AwsLoginShellCommand, vscode.env.shell, process.platform));
+
+            const run = () => {
+                ui.logToOutput('StatusBarItem.RunLoginCommand Executing login command of profile ' + profile);
+                terminal.sendText(command);
+            };
+            if(terminal.shellIntegration)
+            {
+                run();
+                return;
+            }
+
+            // A running terminal process may still be reading input in .zshrc.
+            const runOnce = () => {
+                const cancel = this.PendingLogins.get(terminal);
+                if(cancel)
+                {
+                    cancel();
+                    run();
+                }
+            };
+            const listener = vscode.window.onDidChangeTerminalShellIntegration(event => {
+                if(event.terminal === terminal)
+                {
+                    runOnce();
+                }
+            });
+            // Shell integration can be disabled. Never assume a timeout means the prompt is ready.
+            const reminder = setTimeout(async () => {
+                const action = await vscode.window.showInformationMessage(
+                    `Waiting for the Aws Login terminal for ${profile}. If you see the shell prompt, you can run login now.`,
+                    "Run now"
+                );
+                if(action === "Run now")
+                {
+                    runOnce();
+                }
+            }, 10000);
+            this.PendingLogins.set(terminal, () => {
+                clearTimeout(reminder);
+                listener.dispose();
+                this.PendingLogins.delete(terminal);
+            });
         }
         else
         {
@@ -638,6 +685,7 @@ export class StatusBarItem {
     public onDidCloseTerminal(terminal:vscode.Terminal)
     {
         ui.logToOutput('StatusBarItem.onDidCloseTerminal Started');
+        this.PendingLogins.get(terminal)?.();
         if(terminal.creationOptions.name === "Aws Login")
         {
             this.IsMeWhoRefreshedTheCredentials = true;

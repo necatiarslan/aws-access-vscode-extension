@@ -1,8 +1,8 @@
-import { calls, credentialsPath, writeAwsFiles } from './helpers';
+import { calls, credentialsPath, integrationListeners, loginTerminal, vscodeStub, writeAwsFiles } from './helpers';
 import { strict as assert } from 'assert';
 import { readFileSync } from 'fs';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import type { ExtensionContext } from 'vscode';
+import type { ExtensionContext, Terminal } from 'vscode';
 import { StatusBarItem } from '../access/StatusBarItem';
 
 const context = {
@@ -179,5 +179,52 @@ describe('commands', () => {
       await item.CopyActiveProfileToDefault();
       assert.equal(readFileSync(credentialsPath, 'utf8'), content, active);
     }
+  });
+});
+
+describe('login terminal startup', () => {
+  function ready(terminal: ReturnType<typeof loginTerminal>) {
+    for (const listener of integrationListeners) {
+      listener({ terminal });
+    }
+  }
+
+  it('waits for its own shell and sends the original command only once', t => {
+    const terminal = loginTerminal(false);
+    t.mock.method(vscodeStub.window, 'createTerminal', () => terminal);
+    item.RunLoginCommand();
+    item.AwsLoginShellCommand = 'other';
+    ready(loginTerminal());
+    assert.deepEqual(calls.terminal, []);
+    ready(terminal);
+    ready(terminal);
+    assert.equal(calls.terminal.length, 1);
+    assert.match(calls.terminal[0], /^login; echo/);
+    assert.equal(integrationListeners.size, 0);
+  });
+
+  it('cancels a pending login when the terminal closes', t => {
+    const terminal = loginTerminal(false);
+    t.mock.method(vscodeStub.window, 'createTerminal', () => terminal);
+    t.mock.method(item, 'GetCredentials', async () => {});
+    item.RunLoginCommand();
+    item.onDidCloseTerminal(terminal as unknown as Terminal);
+    ready(terminal);
+    assert.deepEqual(calls.terminal, []);
+    assert.equal(integrationListeners.size, 0);
+  });
+
+  it('requires confirmation to run without shell integration', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const terminal = loginTerminal(false);
+    t.mock.method(vscodeStub.window, 'createTerminal', () => terminal);
+    t.mock.method(vscodeStub.window, 'showInformationMessage', async () => 'Run now');
+    item.RunLoginCommand();
+    t.mock.timers.tick(10000);
+    assert.deepEqual(calls.terminal, []);
+    await Promise.resolve();
+    assert.equal(calls.terminal.length, 1);
+    ready(terminal);
+    assert.equal(calls.terminal.length, 1);
   });
 });

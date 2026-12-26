@@ -45,6 +45,8 @@ A login command is any command that renews the credentials of the profile, for e
 ```
 saml2aws login --profile my-profile
 ```
+Manual and automatic login wait for VS Code shell integration so startup commands in files like `.zshrc` can finish. If VS Code has not signaled readiness after 10 seconds, you can select **Run now** once you see the prompt in the **Aws Login** terminal. If shell integration is disabled, this step is required for each login.
+
 The countdown and auto login need a `token_expiration` value in the profile, such as `token_expiration = 2026-01-31T09:05:07Z`. Not every login tool writes it: `saml2aws` uses the name `x_security_token_expires`, and `aws sso login` does not add an expiration to the profile. The login command still works for these with Run login.
 
 ### Copy to default profile

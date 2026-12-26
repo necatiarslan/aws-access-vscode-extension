@@ -20,14 +20,30 @@ const file = (fsPath: string) => ({ fsPath });
 
 const statusBarItem = () => ({ show() {}, hide() {}, dispose() {} });
 
-const vscodeStub = {
+export function loginTerminal(ready = true) {
+  return {
+    creationOptions: { name: 'Aws Login' },
+    shellIntegration: ready ? {} : undefined,
+    show() {},
+    sendText(text: string) { calls.terminal.push(text); },
+  };
+}
+
+type IntegrationListener = (event: { terminal: ReturnType<typeof loginTerminal> }) => void;
+export const integrationListeners = new Set<IntegrationListener>();
+
+export const vscodeStub = {
   window: {
     createOutputChannel: () => ({
       appendLine: (line: string) => { calls.output.push(line); },
       clear() {}, show() {}, dispose() {},
     }),
     createStatusBarItem: statusBarItem,
-    createTerminal: () => ({ show() {}, sendText: (text: string) => { calls.terminal.push(text); } }),
+    createTerminal: () => loginTerminal(),
+    onDidChangeTerminalShellIntegration(listener: IntegrationListener) {
+      integrationListeners.add(listener);
+      return { dispose: () => integrationListeners.delete(listener) };
+    },
     showInputBox: async () => calls.inputAnswer,
     showInformationMessage: (message: string) => { calls.info.push(message); },
     showWarningMessage: async (message: string, options?: { detail: string }) => {
