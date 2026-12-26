@@ -44,7 +44,7 @@ type ProfileWebviewState = {
 };
 
 export class ProfileWebview {
-    public static readonly OpenCommand = 'aws-access-vscode-extension.OpenProfilesWebview';
+    public static readonly OpenCommand = 'aws-credentials-vscode-extension.OpenProfilesWebview';
     private static Current: ProfileWebview | undefined;
 
     private panel: vscode.WebviewPanel | undefined;
@@ -75,7 +75,7 @@ export class ProfileWebview {
         }
 
         this.panel = vscode.window.createWebviewPanel(
-            'aws-access-profiles',
+            'aws-credentials-profiles',
             'AWS Profiles',
             vscode.ViewColumn.One,
             {

@@ -1,4 +1,4 @@
-# Aws Access 
+# Aws CLI Credentials
 ![screenshot](./media/MainScreen.png)
 
 Manage your local AWS access credentials with ease! \
@@ -39,7 +39,7 @@ Click the Aws item in the status bar to open the Profiles page, then
 - Select the profile you use, and click Set as active
 - Enter its login command, and click Save
 
-You can also do these from the Command Palette (Cmd+Shift+P, or Ctrl+Shift+P on Windows and Linux) with Aws Access:Set Active Profile and Aws Access:Set Login Command.
+You can also do these from the Command Palette (Cmd+Shift+P, or Ctrl+Shift+P on Windows and Linux) with Aws CLI Credentials:Set Active Profile and Aws CLI Credentials:Set Login Command.
 
 A login command is any command that renews the credentials of the profile, for example
 ```
@@ -56,7 +56,7 @@ This replaces the credentials of the default profile with those of the active pr
 Use the links at the bottom of the profile list. The exported file is plain text, so do not share it if your commands contain passwords. Import only files you trust, since the commands run in your terminal.
 
 ## Commands
-Search for Aws Access in the Command Palette
+Search for Aws CLI Credentials in the Command Palette
 - Open Profiles Webview
 - Set Active Profile, List Profiles
 - Set Login Command, Run Login Command, Pause/UnPause Auto Login

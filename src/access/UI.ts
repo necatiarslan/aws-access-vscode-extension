@@ -7,10 +7,10 @@ var logsOutputChannel: vscode.OutputChannel | undefined;
 
 var NEW_LINE:string = "\n\n";
 
-export function showOutputMessage(message: any, popupMessage: string = "Results are printed to OUTPUT / AwsAccess-Extension", clearPrevMessages:boolean=true): void {
+export function showOutputMessage(message: any, popupMessage: string = "Results are printed to OUTPUT / Aws CLI Credentials", clearPrevMessages:boolean=true): void {
 
   if (!outputChannel) {
-    outputChannel = vscode.window.createOutputChannel("AwsAccess-Extension");
+    outputChannel = vscode.window.createOutputChannel("Aws CLI Credentials");
   }
 
   if(clearPrevMessages)
@@ -36,7 +36,7 @@ export function logToOutput(message: any, error?: Error): void {
   let now = new Date().toLocaleString();
 
   if (!logsOutputChannel) {
-    logsOutputChannel = vscode.window.createOutputChannel("AwsAccess-Log");
+    logsOutputChannel = vscode.window.createOutputChannel("Aws CLI Credentials Log");
   }
 
   if (typeof message === "object") {

@@ -1,14 +1,14 @@
 {
-  "name": "aws-access-vscode-extension",
-  "displayName": "Aws Access",
-  "description": "Monitor your Aws Access Credentials, Expiration Time and Auto Refresh Token",
+  "name": "aws-credentials-vscode-extension",
+  "displayName": "Aws CLI Credentials",
+  "description": "Setup your local Aws CLI Credentials, Monitor Expiration Time and Auto Refresh Token",
   "version": "1.4.2",
   "publisher": "NecatiARSLAN",
   "repository": {
     "type": "git",
     "url": "https://github.com/necatiarslan/aws-access-vscode-extension"
   },
-  "icon": "media/aws-access-logo.png",
+  "icon": "media/aws-credentials-logo.png",
   "engines": {
     "vscode": "^1.103.0"
   },
@@ -22,56 +22,56 @@
   "contributes": {
     "commands": [
       {
-        "command": "aws-access-vscode-extension.RefreshCredentials",
-        "title": "Aws Access:Refresh Credentials"
+        "command": "aws-credentials-vscode-extension.RefreshCredentials",
+        "title": "Aws CLI Credentials:Refresh Credentials"
       },
       {
-        "command": "aws-access-vscode-extension.SetAwsLoginCommand",
-        "title": "Aws Access:Set Login Command"
+        "command": "aws-credentials-vscode-extension.SetAwsLoginCommand",
+        "title": "Aws CLI Credentials:Set Login Command"
       },
       {
-        "command": "aws-access-vscode-extension.ListAwsProfiles",
-        "title": "Aws Access:List Profiles"
+        "command": "aws-credentials-vscode-extension.ListAwsProfiles",
+        "title": "Aws CLI Credentials:List Profiles"
       },
       {
-        "command": "aws-access-vscode-extension.RunLoginCommand",
-        "title": "Aws Access:Run Login Command"
+        "command": "aws-credentials-vscode-extension.RunLoginCommand",
+        "title": "Aws CLI Credentials:Run Login Command"
       },
       {
-        "command": "aws-access-vscode-extension.PauseAutoLogin",
-        "title": "Aws Access:Pause/UnPause Auto Login"
+        "command": "aws-credentials-vscode-extension.PauseAutoLogin",
+        "title": "Aws CLI Credentials:Pause/UnPause Auto Login"
       },
       {
-        "command": "aws-access-vscode-extension.SetActiveProfile",
-        "title": "Aws Access:Set Active Profile"
+        "command": "aws-credentials-vscode-extension.SetActiveProfile",
+        "title": "Aws CLI Credentials:Set Active Profile"
       },
       {
-        "command": "aws-access-vscode-extension.ShowActiveCredentials",
-        "title": "Aws Access:Show Active Credentials"
+        "command": "aws-credentials-vscode-extension.ShowActiveCredentials",
+        "title": "Aws CLI Credentials:Show Active Credentials"
       },
       {
-        "command": "aws-access-vscode-extension.ShowDefaultCredentials",
-        "title": "Aws Access:Show Default Credentials"
+        "command": "aws-credentials-vscode-extension.ShowDefaultCredentials",
+        "title": "Aws CLI Credentials:Show Default Credentials"
       },
       {
-        "command": "aws-access-vscode-extension.OpenCredentialsFile",
-        "title": "Aws Access:Open Credentials File"
+        "command": "aws-credentials-vscode-extension.OpenCredentialsFile",
+        "title": "Aws CLI Credentials:Open Credentials File"
       },
       {
-        "command": "aws-access-vscode-extension.OpenConfigFile",
-        "title": "Aws Access:Open Config File"
+        "command": "aws-credentials-vscode-extension.OpenConfigFile",
+        "title": "Aws CLI Credentials:Open Config File"
       },
       {
-        "command": "aws-access-vscode-extension.TestAwsConnectivity",
-        "title": "Aws Access:Test Aws Connectivity With Active User"
+        "command": "aws-credentials-vscode-extension.TestAwsConnectivity",
+        "title": "Aws CLI Credentials:Test Aws Connectivity With Active User"
       },
       {
-        "command": "aws-access-vscode-extension.CopyCredentialsToDefaultProfile",
-        "title": "Aws Access:Copy Credentials To Default Profile"
+        "command": "aws-credentials-vscode-extension.CopyCredentialsToDefaultProfile",
+        "title": "Aws CLI Credentials:Copy Credentials To Default Profile"
       },
       {
-        "command": "aws-access-vscode-extension.OpenProfilesWebview",
-        "title": "Aws Access:Open Profiles Webview"
+        "command": "aws-credentials-vscode-extension.OpenProfilesWebview",
+        "title": "Aws CLI Credentials:Open Profiles Webview"
       }
     ]
   },

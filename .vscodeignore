@@ -4,6 +4,7 @@
 !README.md
 !CHANGELOG.md
 !LICENSE
-!media/**
+!media/MainScreen.png
+!media/aws-credentials-logo.png
 !out/extension.js
 !out/webview/**
